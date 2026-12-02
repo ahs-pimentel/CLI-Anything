@@ -1,6 +1,7 @@
 # cli-anything-teams
 
-CLI harness for **Microsoft Teams meeting transcripts**. It imports the
+CLI harness for **Microsoft Teams meeting transcripts** (stage 1: downloaded
+files; stage 2: Teams web session, in reconnaissance). It imports the
 transcript file downloaded from Teams (`.vtt` or `.docx`), normalizes it
 (speaker blocks with start/end times, speakers, talk time, language) and exports
 text ready for an AI agent to draft meeting minutes. Imported transcripts form
@@ -123,6 +124,55 @@ person's overlapping interjection falls between them.
 Speaker names are kept verbatim in the JSON (`name`); `display_name` drops a
 trailing registration/extension suffix such as ` - 1234`. Exports use the
 display name unless `--full-names` is given.
+
+## Stage 2 — Teams web session (reconnaissance only)
+
+Stage 2 will fetch transcripts from Teams web with the owner's own session (no
+Microsoft Graph). It is **in reconnaissance**: there is a login and a read-only
+probe that describes the recap/recording page. **`meeting fetch` does not
+exist yet.**
+
+```bash
+pip install -e ".[browser]"             # optional extra: Playwright; uses the installed Google Chrome
+cli-anything-teams auth login           # opens Chrome (dedicated profile); you type password and MFA there
+cli-anything-teams auth status          # last recorded state; add --check to verify now
+cli-anything-teams auth status --check --debug   # verify now; write masked detection signals
+cli-anything-teams meeting probe "<link of the meeting, recap or recording>"
+cli-anything-teams meeting probe --calendar "<meeting title>"   # find it in the calendar instead of a link
+cli-anything-teams auth logout          # moves the dedicated profile to the Trash (--delete: file by file)
+```
+
+| Command | What it does |
+|---|---|
+| `auth login [--timeout S]` | Visible Chrome on `teams.microsoft.com` with the profile `$CLI_ANYTHING_TEAMS_HOME/chrome-profile`; waits until the session is active. Never asks for, reads or stores passwords or MFA codes |
+| `auth status [--check] [--visible] [--debug]` | `no_profile` / `unknown` / `signed_in` / `signed_out` / `indeterminate`, without cookies or tokens; `--debug` writes the masked signals to `$CLI_ANYTHING_TEAMS_HOME/diagnostics/` |
+| `auth logout [--delete]` | Removes the dedicated profile (Trash by default) and `auth.json` |
+| `meeting probe <link> [-o file] [--wait S] [--headless] [--no-open-transcript] [--no-continue-in-browser]` | Structural, read-only report at `$CLI_ANYTHING_TEAMS_HOME/probe/<date-time>.json` |
+| `meeting probe --calendar "<title>" [--months-back N]` | Same report, reaching the meeting through the Teams calendar: event → "View recap" → Transcript tab. The title stays in memory only |
+
+Session detection combines the page kind (`teams.cloud.microsoft`,
+`teams.microsoft.com`, launcher, login), the login form, the *names* of Teams
+session cookies (`authtoken`, `skypetoken_asm`), MSAL v4 key names
+(`msal.2|…|idtoken|…`) and the app shell, read in 3 stable consecutive
+readings. `auth login` prints what it sees every few seconds and, after a
+minute, accepts Enter as confirmation (validated against the page). A profile
+held by another process fails right away and names the command; a stale lock
+(dead process) is ignored. Ctrl+C closes Chrome cleanly.
+
+The probe never joins a meeting: a guard refuses any control whose text or
+accessible label means join, camera/microphone, recording, sending, accepting
+or declining, editing, and the browser denies camera/microphone. A `/meet/`
+link stops at Teams' launcher, because its "Continue on this browser" button is
+labelled "Join the meeting from this browser".
+
+The probe records shapes and counts only (masked URLs, `data-tid`/class
+tokens, attribute names, text lengths) — never utterance text, names, titles,
+full ids, cookies or tokens. Its only clicks are the "Transcript" tab and, on
+Teams' "open in the app" page, "Use the web app instead". Downloads are refused
+by the browser context. The user's default Chrome profile is never used.
+
+Everything under `$CLI_ANYTHING_TEAMS_HOME` is owner-only (folders 700, files
+600); an existing folder is tightened when the CLI uses it.
 
 ## Tests
 

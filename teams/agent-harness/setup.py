@@ -47,6 +47,11 @@ setup(
         "dev": [
             "pytest>=7.0.0",
         ],
+        # Stage 2 (Teams web session). Uses the installed Google Chrome
+        # (channel="chrome"); no 'playwright install' needed.
+        "browser": [
+            "playwright>=1.45",
+        ],
     },
     entry_points={
         "console_scripts": [

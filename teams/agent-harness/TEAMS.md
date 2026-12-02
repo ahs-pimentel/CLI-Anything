@@ -11,7 +11,7 @@ one normalizer:
 | Stage | Source (`source.kind`) | Status |
 |---|---|---|
 | 1 | `file`: `.vtt` / `.docx` downloaded from Teams | **implemented** |
-| 2 | `browser-session`: read the transcript from the logged-in web session | planned |
+| 2 | `browser-session`: read the transcript from the logged-in web session | **reconnaissance**: `auth` + `meeting probe`; no `meeting fetch` yet |
 | 3 | `local-audio`: local recording + speech-to-text | planned |
 
 HARNESS.md's "use the real software" rule targets apps that render or export.
@@ -37,7 +37,13 @@ cli_anything/teams/
 │   ├── textsearch.py     case/accent folding with position map, query compile
 │   ├── library.py        library folder: idempotent import, list, filters, search
 │   ├── export.py         md / txt / json renderers (EXPORT_FORMATS, render)
-│   └── session.py        state dir + current transcript (locked JSON save)
+│   ├── session.py        state dir + current transcript (locked JSON save)
+│   └── secure_fs.py      owner-only folders/files (700/600)
+├── browser/              stage 2 (optional extra [browser])
+│   ├── chrome.py         Playwright + installed Chrome, dedicated profile
+│   ├── auth.py           login / status / logout, session detection
+│   ├── probe.py          read-only structural probe of a meeting page
+│   └── masking.py        URL/label/token masking, leak check
 └── utils/repl_skin.py    copied from cli-anything-plugin
 ```
 
@@ -55,6 +61,8 @@ A new source only needs a parser that returns `ParseResult(segments=[...])`.
 | Download several meetings | `transcript import <folder or files...>` |
 | Browse past meetings | `transcript list [--client --project --meeting --speaker --since --until]` |
 | Find what was said across meetings | `transcript search <text> [--regex] [-C N] [filters]` |
+| Sign in to Teams web (stage 2) | `auth login` / `auth status [--check]` / `auth logout` |
+| Describe a recap/recording page (stage 2) | `meeting probe <link>` (no `meeting fetch` yet) |
 
 ## Input formats
 
@@ -192,6 +200,118 @@ real meetings; an index can be added if the library grows into the hundreds.
 - **Reimport.** Identity is the source content (`sha256`), then the source path.
   See README for the `importado`/`atualizado`/`mantido` rules.
 
+## Stage 2 — reconnaissance (login + read-only probe)
+
+Goal of this phase: learn how the Teams recap/recording page behaves under
+automation before writing `meeting fetch`. Only the owner can sign in (MFA).
+
+- **Library:** Playwright (optional extra `[browser]`), `channel="chrome"`
+  (installed Google Chrome, no bundled browser download) with
+  `launch_persistent_context` on `$CLI_ANYTHING_TEAMS_HOME/chrome-profile`.
+  Chrome ignores remote debugging on the default profile since version 136,
+  so a dedicated `--user-data-dir` is required anyway; the default profile is
+  never touched. The `obscura` headless browser renders Teams web blank and is
+  not used. Without the extra, browser commands print the install command.
+- **Session detection** (`browser/auth.py`, revised after the first real login).
+  The first version looked only for MSAL v2/v3 key names (`msal.account.keys`,
+  `…-idtoken-…`). Teams web now runs on `teams.cloud.microsoft` with MSAL v4,
+  whose keys are `msal.2|<homeId>|login.windows.net|idtoken|…` and
+  `msal.2.account.keys` (values encrypted; cookie `msal.cache.encryption`), so
+  a real login stayed `pending` forever. The detector now combines:
+  page kind (`chrome.host_kind`: `teams.cloud.microsoft`, `teams.microsoft.com`,
+  `teams.live.com` and subdomains, launcher, login, other Microsoft, other),
+  login form, **names** of Teams session cookies from the browser context
+  (`authtoken`, `skypetoken_asm`, `authtoken_asm`; a signed-out profile has only
+  `clocale`, `MUIDB`, `platformId`, `msal.cache.encryption`), MSAL v2–v4 key
+  names, and the app shell (`data-tid` count + landmarks). `signed_in` needs a
+  Teams page with no login form and a session cookie or MSAL account, in 3
+  consecutive readings 2 s apart and not before 8 s; login host/form →
+  `signed_out`. All open pages are read; a Teams page decides.
+- **`auth status --check --debug`** writes
+  `$CLI_ANYTHING_TEAMS_HOME/diagnostics/auth-<date-time>.json` (600): per
+  reading, page kind, masked host/URL, counts, and *shapes* of storage keys,
+  IndexedDB names and cookie names (ids → `<guid>`/`<hex>`/`<n>`/`<b64>`,
+  e-mails → `<email>`, URLs inside names → `https://<host>`). No values.
+- **`auth login`** prints the page kind every 10 s (no URLs). After 60 s without
+  a session it explains what is missing and accepts Enter as the owner's
+  confirmation, accepted only if the page is a Teams page without a login form
+  and with a session cookie or the app shell (`detected_by: owner_confirmed`).
+  Ctrl+C closes Chrome through Playwright (`handle_sigint=False`), so cookies
+  are flushed and `SingletonLock` is removed.
+- **Profile lock.** `SingletonLock` → `host-pid`. The profile counts as in use
+  only if that pid is alive on this machine and is a Chrome main process with
+  this `--user-data-dir` (or the lock comes from another machine). Otherwise
+  the lock is stale and ignored (Chrome takes it over). When in use, every
+  browser command fails at once naming the holder (walking up to a
+  `cli-anything-teams …` parent) and how to free it.
+- **Join guard.** `FORBIDDEN_CONTROL` (join/ingressar/participar, camera,
+  microphone, allow, start/stop recording or transcription, send, reply,
+  accept/decline/tentative, delete, cancel, edit, schedule, download/launch the
+  app) is checked against a control's visible text **and** accessible label
+  before every click (`guarded_click`). Chrome runs with
+  `--deny-permission-prompts` and an init script rejects `getUserMedia`. A
+  pre-join screen ("Join now") is reported (`prejoin_screen`) and nothing on it
+  is touched.
+- **`/meet/<id>?p=<passcode>` links** (verified with the owner's session) open
+  `/dl/launcher/launcher.html`; its "Continuar neste navegador" button has the
+  accessible label "Ingressar na reunião deste navegador", i.e. it starts the
+  join flow. The probe stops there: a join link gives no read-only path to the
+  recap. Treat such links as credentials (masked in reports).
+- **Calendar mode** (`meeting probe --calendar "<title>"`, verified with the
+  owner's session): the Teams calendar app (app-bar `data-tid`
+  `ef56c0de-36fc-4ef8-b417-3d82ba9d073c`) embeds Outlook web
+  (`outlook.office.com/hosted/calendar/view/month`). Events are
+  `div[role=button]` whose accessible label contains title, start/end time and
+  weekday/date (no organizer). "Ir para o mês anterior" goes back month by
+  month; events were present for each of the previous 11 months. Opening an
+  event shows a card with "Exibir recapitulação" (plus a join button, which
+  the guard flags). "Exibir recapitulação" opens the Stream player
+  (`<tenant>-my.sharepoint.com/personal/<user>/_layouts/15/streamembed.aspx`)
+  with tabs "Anotações" and "Transcrição". The transcript panel is a
+  virtualized Fluent `ms-List` (`role=list`); items are
+  `div[role=listitem][data-transcript-entry-id][aria-setsize][aria-posinset]`
+  with speaker, time and text leaves; 33 of 500 entries were in the DOM.
+- **Network finding.** The player fetches
+  `GET <tenant>-my.sharepoint.com/_api_cached/v2.1/drives/<driveId>/items/<itemId>/cdnmedia/transcripts`
+  with signed parameters (`cTag`, `P1`–`P4`, `kid`, `transcriptkey`,
+  `isformatjson=true`) and gets ~246 KB of opaque bytes (`content-type:
+  application/json`, but not UTF-8, gzip, zlib or brotli; `kid` suggests a key
+  id): the transcript appears to be encrypted for the player. The community
+  hypothesis `…/media/transcripts/<id>/streamContent` was not seen. No transcript
+  download control was found in the player.
+- **Links:** `teams.microsoft.com/l/...` links first open
+  `/dl/launcher/launcher.html` ("Download the app / Use the web app instead").
+  The probe chooses the web app (navigation only; `--no-continue-in-browser`
+  disables it) and never presses "download the app" or "start now".
+- **Probe report** (`browser/probe.py`, schema `cli-anything-teams/probe` v1):
+  `session`, `navigation` (masked main-frame URLs, final host),
+  `launcher_interstitial`, `transcript_tab` (found/clicked), `summary`
+  (download control present/enabled/labels; transcript panel: utterances in
+  the DOM, declared total from `aria-setsize`/`aria-rowcount`, virtualization
+  signals, container/item shapes, leaf kinds time/name_like/text; metadata
+  available: document title, `<time datetime>`, date-like text, organizer
+  hints, headings — presence and location only; transcript-like requests and
+  the `media/transcripts/<id>/streamContent` hypothesis), per-frame details and
+  network counts by masked domain.
+- **Masking** (`browser/masking.py`): hosts keep Microsoft suffixes and service
+  labels, tenant labels become `<tenant>`; path segments outside a route
+  vocabulary become `<guid>`, `<num>`, `<id:len>` or `<seg:len>`; query values
+  become their length; fragments are dropped. Labels keep interface words only
+  ("baixar", "transcrição"…), other words become `…`. Tokens (`data-tid`,
+  classes, ids) are kept only when they look like code. Tests run the probe on
+  synthetic pages and assert that none of the invented names, utterances,
+  title, ids or token appears in the report.
+- **Hypothesis to verify with a real session:** the Stream/SharePoint player
+  loads the transcript from
+  `…/_api/v2.1/drives/<driveId>/items/<itemId>/media/transcripts/<id>/streamContent`
+  (community reports, undocumented). The probe flags such requests and records
+  status, content type, size and whether the body starts with `WEBVTT`.
+- **Permissions:** `$CLI_ANYTHING_TEAMS_HOME` and its contents are created
+  owner-only (700/600) by `core/secure_fs.py`; an existing folder is tightened
+  on use. Chrome manages the files inside `chrome-profile` itself (the folder is
+  700). `teams/agent-harness/.gitignore` keeps state folders out of git even if
+  the state folder is placed inside the repo.
+
 ## Known limits
 
 - `.docx` layouts unverified with a real file (see above). The modern-layout
@@ -200,6 +320,10 @@ real meetings; an index can be added if the library grows into the hundreds.
   validation with a non-Teams `.docx` in a downloads folder). Batch import shows
   the warning count per file; check `transcript info` for such entries.
 - Meeting dates for `.vtt` are estimates unless given with `--date`.
+- Stage 2 was verified with one signed-in tenant and one recorded meeting
+  (calendar path, recap player, transcript panel); other tenants or meetings
+  without recording/transcript may differ. Reading the whole transcript needs
+  scrolling the virtualized list (not done by the probe).
 - Language detection is a stopword vote among pt/en/es; `null` when unsure.
 - No speaker diarization repair, no text correction, no filtering of
   misrecognized words (left to the minutes agent by design).

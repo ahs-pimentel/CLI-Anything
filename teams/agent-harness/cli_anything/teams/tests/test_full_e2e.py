@@ -391,6 +391,68 @@ class TestLibraryCLI(_CLIHarness):
         assert "Lumen" in r.stdout and "fala(s) com 'frota'" in r.stdout
 
 
+# ── Stage 2 reconnaissance: auth / meeting probe ─────────────────
+import stat  # noqa: E402
+
+from cli_anything.teams.tests.fixtures.synthetic_pages import FORBIDDEN, SyntheticServer  # noqa: E402
+
+
+def _has_browser():
+    import importlib.util
+    if importlib.util.find_spec("playwright") is None:
+        return False
+    return os.path.isdir("/Applications/Google Chrome.app") or sys.platform != "darwin"
+
+
+class TestStage2CLI(_CLIHarness):
+    def test_help(self):
+        out = self._run(["--help"]).stdout
+        assert "auth" in out and "meeting" in out
+        assert all(c in self._run(["auth", "--help"]).stdout for c in ("login", "status", "logout"))
+        mt = self._run(["meeting", "--help"]).stdout
+        assert "probe" in mt and "fetch" in mt  # fetch only mentioned as not existing yet
+        assert "fetch" not in [ln.split()[0] for ln in mt.split("Commands:")[-1].splitlines() if ln.strip()]
+
+    def test_status_and_logout_without_profile(self):
+        st = self._json(["auth", "status"])
+        assert st["state"] == "no_profile" and st["profile"].startswith(self.env["CLI_ANYTHING_TEAMS_HOME"])
+        assert "sem perfil" in self._run(["auth", "status"]).stdout
+        assert self._json(["auth", "logout"])["removed"] is False
+        assert "Nenhum perfil" in self._run(["auth", "logout"]).stdout
+
+    def test_missing_extra(self):
+        env = dict(self.env, CLI_ANYTHING_TEAMS_DISABLE_BROWSER="1")
+        r = subprocess.run(self.CLI_BASE + ["meeting", "probe", "https://teams.microsoft.com/l/x"],
+                           capture_output=True, text=True, env=env)
+        assert r.returncode == 1 and 'pip install "cli-anything-teams[browser]"' in r.stderr
+        r = subprocess.run(self.CLI_BASE + ["--json", "auth", "login"], capture_output=True, text=True, env=env)
+        assert r.returncode == 1 and "[browser]" in json.loads(r.stdout)["error"]
+
+    def test_state_permissions(self):
+        self._run(["transcript", "import", VTT])
+        home = self.env["CLI_ANYTHING_TEAMS_HOME"]
+        assert stat.S_IMODE(os.stat(home).st_mode) == 0o700
+        tdir = os.path.join(home, "transcripts")
+        assert stat.S_IMODE(os.stat(tdir).st_mode) == 0o700
+        for name in os.listdir(tdir):
+            assert stat.S_IMODE(os.stat(os.path.join(tdir, name)).st_mode) == 0o600
+        os.chmod(home, 0o755)
+        self._run(["transcript", "list"])
+        assert stat.S_IMODE(os.stat(home).st_mode) == 0o700
+
+    @pytest.mark.skipif(not _has_browser(), reason="Playwright ou Google Chrome ausente")
+    def test_probe_synthetic_page(self):
+        with SyntheticServer() as srv:
+            data = self._json(["meeting", "probe", srv.url("/recap.html"), "--headless", "--wait", "1.5"])
+            assert srv.danger_clicks == 0
+        path = data["report_path"]
+        assert path.startswith(os.path.join(self.env["CLI_ANYTHING_TEAMS_HOME"], "probe"))
+        assert data["summary"]["media_transcripts_hypothesis"]["seen"] is True
+        text = open(path, encoding="utf-8").read().lower()
+        assert not [f for f in FORBIDDEN if f.lower() in text]
+        print(f"\n  Relatório da sonda (sintético): {os.path.getsize(path):,} bytes")
+
+
 # ── Optional: real Teams export (content never printed) ──────────
 REAL_VTT = os.environ.get("CLI_ANYTHING_TEAMS_REAL_VTT", "").strip()
 

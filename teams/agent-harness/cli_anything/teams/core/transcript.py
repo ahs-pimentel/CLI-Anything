@@ -10,7 +10,7 @@ from datetime import date
 from typing import Any, Optional
 
 from cli_anything.teams.core.docx_parser import parse_docx_file
-from cli_anything.teams.core import meeting_meta
+from cli_anything.teams.core import meeting_meta, secure_fs, session
 from cli_anything.teams.core.model import (
     SCHEMA, SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS, ParseResult, TranscriptError,
 )
@@ -86,9 +86,15 @@ def validate_document(doc: Any, where: str = "") -> dict[str, Any]:
 def save_document(doc: dict[str, Any], path: str) -> str:
     """Write the normalized document as UTF-8 JSON. Returns the absolute path."""
     path = os.path.abspath(path)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    root = session.state_dir()
+    private = secure_fs.is_inside(path, root)
+    if private:
+        session.secure_state_dir(create=True)
+        secure_fs.private_parent(path, root)
+    else:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
+    with (secure_fs.open_private(tmp) if private else open(tmp, "w", encoding="utf-8")) as f:
         json.dump(doc, f, ensure_ascii=False, indent=2)
         f.write("\n")
     os.replace(tmp, path)

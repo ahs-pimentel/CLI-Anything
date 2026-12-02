@@ -121,6 +121,10 @@ def cli(ctx, use_json, transcript_path):
     global _json_output, _transcript_opt
     _json_output = use_json
     _transcript_opt = transcript_path
+    try:
+        session_mod.secure_state_dir()  # tighten an existing state folder (700/600)
+    except OSError:
+        pass
     if ctx.invoked_subcommand is None:
         ctx.invoke(repl)
 
@@ -527,6 +531,175 @@ def transcript_current():
            "Transcrição atual:" if path else "Nenhuma transcrição atual.")
 
 
+# ── Stage 2 (reconnaissance): Teams web session ──────────────────
+@cli.group()
+def auth():
+    """Sessão do Teams web num Chrome dedicado (etapa 2, reconhecimento)."""
+
+
+_STATE_LABELS = {
+    "no_profile": "sem perfil do Chrome da CLI (rode 'auth login')",
+    "unknown": "perfil existe, mas nunca foi detectado login",
+    "signed_in": "sessão ativa",
+    "signed_out": "sem sessão (a página pede login)",
+    "indeterminate": "não deu para decidir (página não carregou o Teams nem o login)",
+    "pending": "sem sinal de login nem de sessão do Teams na página",
+}
+
+
+@auth.command("login")
+@click.option("--timeout", default=600, show_default=True, type=int,
+              help="Segundos para esperar o login terminar.")
+@handle_error
+def auth_login(timeout):
+    """Abre o Chrome com o perfil dedicado no Teams e espera o login.
+
+    Você digita usuário, senha e MFA na janela; a CLI não lê nem guarda nada disso.
+    """
+    from cli_anything.teams.browser import auth as auth_mod
+    data = auth_mod.login(timeout=timeout, notify=lambda m: click.echo(m, err=_json_output))
+    output(data, "Login detectado; sessão salva no perfil dedicado." if not _json_output else "")
+
+
+@auth.command("status")
+@click.option("--check", is_flag=True, help="Abrir o Chrome (sem janela) e conferir a sessão agora.")
+@click.option("--visible", is_flag=True, help="Com --check, abrir a janela do Chrome.")
+@click.option("--debug", is_flag=True,
+              help="Implica --check; grava os sinais da decisão (mascarados, sem valores) em "
+                   "$CLI_ANYTHING_TEAMS_HOME/diagnostics/.")
+@handle_error
+def auth_status(check, visible, debug):
+    """Diz se há sessão válida, sem mostrar cookies nem tokens."""
+    from cli_anything.teams.browser import auth as auth_mod
+    data = auth_mod.status(check=check, headless=not visible, debug=debug)
+    if _json_output:
+        output(data)
+        return
+    click.echo(f"Estado:  {_STATE_LABELS.get(data['state'], data['state'])}"
+               + ("" if data.get("checked_now") or data["state"] == "no_profile"
+                  else " (último registro; use --check para conferir agora)"))
+    click.echo(f"Perfil:  {data['profile']}"
+               + (f" (em uso por {data['profile_holder']})" if data.get("profile_in_use") else ""))
+    if data.get("reason"):
+        click.echo(f"Leitura: {data['reason']}")
+    if data.get("diagnostics_path"):
+        click.echo(f"Diagnóstico: {data['diagnostics_path']}")
+    if data.get("last_login_detected_at"):
+        click.echo(f"Último login detectado: {data['last_login_detected_at']}")
+    if data.get("launcher_interstitial"):
+        click.echo("Aviso: o Teams mostrou a tela 'abrir no aplicativo'; a CLI não clica nela.")
+
+
+@auth.command("logout")
+@click.option("--delete", is_flag=True,
+              help="Apagar o perfil arquivo por arquivo em vez de mover para a Lixeira.")
+@handle_error
+def auth_logout(delete):
+    """Remove o perfil dedicado do Chrome (para a Lixeira, por padrão)."""
+    from cli_anything.teams.browser import auth as auth_mod
+    data = auth_mod.logout(delete=delete)
+    if _json_output:
+        output(data)
+        return
+    if not data["removed"]:
+        click.echo("Nenhum perfil do Chrome da CLI para remover.")
+    elif data["method"] == "trash":
+        click.echo(f"Perfil movido para a Lixeira: {data['moved_to']}")
+        click.echo("Os cookies só somem de vez quando a Lixeira for esvaziada.")
+    else:
+        click.echo(f"Perfil apagado ({data['files_removed']} arquivos).")
+
+
+@cli.group()
+def meeting():
+    """Reuniões no Teams web (etapa 2: só 'probe'; 'fetch' ainda não existe)."""
+
+
+@meeting.command("probe")
+@click.argument("link", required=False)
+@click.option("-o", "--output", "out", default=None,
+              help="Onde gravar o relatório (padrão: $CLI_ANYTHING_TEAMS_HOME/probe/<data-hora>.json).")
+@click.option("--wait", default=20, show_default=True, type=float,
+              help="Segundos para a página carregar antes de examinar.")
+@click.option("--headless", is_flag=True, help="Sem janela (pode se comportar diferente do uso normal).")
+@click.option("--no-open-transcript", is_flag=True, help="Não abrir a aba Transcrição.")
+@click.option("--no-continue-in-browser", is_flag=True,
+              help="Na tela 'abrir no aplicativo', não escolher 'usar o aplicativo Web'.")
+@click.option("--calendar", "calendar_title", default=None, metavar="TÍTULO",
+              help="Em vez de um link: achar a reunião pelo título na agenda do Teams "
+                   "(o título fica só na memória) e seguir até a recapitulação.")
+@click.option("--months-back", default=3, show_default=True, type=int,
+              help="Com --calendar: quantos meses voltar na agenda.")
+@handle_error
+def meeting_probe(link, out, wait, headless, no_open_transcript, no_continue_in_browser,
+                  calendar_title, months_back):
+    """Examina a página de uma reunião, recapitulação ou gravação, só lendo.
+
+    Grava um relatório estrutural (formas e contagens, sem conteúdo da reunião).
+    A única interação é abrir a aba Transcrição, se houver.
+    """
+    from cli_anything.teams.browser import probe as probe_mod
+    if bool(link) == bool(calendar_title):
+        raise TranscriptError("informe um link ou --calendar TÍTULO (um dos dois)")
+    if calendar_title:
+        report = probe_mod.run_calendar_probe(calendar_title, months_back=months_back, output=out,
+                                              wait=wait, headless=headless,
+                                              open_transcript=not no_open_transcript)
+        if _json_output:
+            output({"report_path": report["report_path"], "session": report["session"],
+                    "calendar": report["calendar"], "summary": report["summary"]})
+            return
+        c = report["calendar"]
+        click.echo(f"Relatório: {report['report_path']}")
+        click.echo(f"Sessão: {_STATE_LABELS.get(report['session'], report['session'])}")
+        click.echo(f"Agenda aberta: {'sim' if c['calendar_opened'] else 'não'}; visão: {c['view'] or '—'}; "
+                   f"meses voltados: {c['steps_back']}")
+        click.echo(f"Evento com o título: {'achado' if c['event_found'] else 'não achado'}"
+                   + (f" ({c['event_matches']} ocorrência(s))" if c["event_found"] else ""))
+        click.echo(f"Botão de recapitulação no evento: {'sim' if c['recap_button'] else 'não'}"
+                   + ("; aberto" if c["recap_opened"] else ""))
+        tp = report["summary"]["transcript_panel"]
+        click.echo("Painel de transcrição: " + (f"{tp['utterances_loaded']} falas carregadas de "
+                                                f"{tp['declared_total']} declaradas" if tp else "não encontrado"))
+        return
+    report = probe_mod.run_probe(link, output=out, wait=wait, headless=headless,
+                                 open_transcript=not no_open_transcript,
+                                 continue_in_browser=not no_continue_in_browser)
+    s = report["summary"]
+    if _json_output:
+        output({"report_path": report["report_path"], "session": report["session"], "summary": s})
+        return
+    click.echo(f"Relatório: {report['report_path']}")
+    click.echo(f"Sessão: {_STATE_LABELS.get(report['session'], report['session'])}")
+    click.echo(f"Destino final: {report['navigation']['final_url_shape']}")
+    li = report["launcher_interstitial"]
+    if li.get("seen"):
+        click.echo("Tela 'abrir no aplicativo': " + (
+            "escolhido 'usar o aplicativo Web'" if li.get("clicked")
+            else "não atravessada: " + li["reason"] if li.get("blocked_by_guard")
+            else "vista, não atravessada"))
+    if report.get("prejoin_screen"):
+        click.echo("Tela de pré-entrada da reunião: nenhuma interação (a sonda nunca ingressa)")
+    dc = s["download_control"]
+    click.echo(f"Download de transcrição: {'sim' if dc['present'] else 'não encontrado'}"
+               + (f" [outros botões de download: {dc['other_download_controls']}]"
+                  if dc["other_download_controls"] else "")
+               + (f" ({'habilitado' if dc['enabled'] else 'desabilitado'}; rótulos: {', '.join(dc['labels'])})"
+                  if dc["present"] else ""))
+    tp = s["transcript_panel"]
+    if tp:
+        click.echo(f"Painel de transcrição: {tp['utterances_loaded']} falas carregadas"
+                   + (f" de {tp['declared_total']} declaradas" if tp["declared_total"] else "")
+                   + (", lista virtualizada" if tp["virtualized"] else ""))
+    else:
+        click.echo("Painel de transcrição: não encontrado")
+    h = s["media_transcripts_hypothesis"]
+    click.echo(f"Requisições com cara de transcrição: {s['transcript_requests']}; "
+               f"hipótese media/transcripts: {'vista' if h['seen'] else 'não vista'}")
+    md = s["metadata_available"]
+    click.echo("Metadados na página: " + ", ".join(k for k, v in md.items() if v) or "nenhum")
+
+
 # ── REPL ─────────────────────────────────────────────────────────
 @cli.command()
 def repl():
@@ -546,6 +719,8 @@ def repl():
         "transcript speakers": "Quem falou, falas e tempo de fala",
         "transcript info": "Resumo da transcrição",
         "transcript current": "Transcrição atual",
+        "auth login | status [--check] | logout": "Sessão do Teams web (etapa 2)",
+        "meeting probe <link>": "Relatório estrutural da página (só leitura)",
         "help": "Esta ajuda",
         "quit": "Sair",
     }

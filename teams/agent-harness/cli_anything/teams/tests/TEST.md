@@ -820,3 +820,705 @@ cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_display_width P
 | tabela do `import` em lote | coluna "ID" alinhada |
 | `search "homologação"` / sem acento / maiúsculas | 5 falas em 2 reuniões nas três formas (igual à Parte 4) |
 | filtro `--project` com termo em NFD e sem acento | 1 reunião em cada |
+
+---
+
+## Parte 6 — Plano: etapa 2, reconhecimento (escrito antes dos testes)
+
+Objetivo desta fase: login do dono num Chrome dedicado e uma sonda **só de
+leitura** que descreve a página de recapitulação/gravação do Teams sem gravar
+conteúdo da reunião. `meeting fetch` ainda não existe.
+
+Ninguém consegue fazer login nos testes (MFA do dono). Tudo o que depende de
+sessão é testado sobre páginas **sintéticas locais**, servidas por um
+`http.server` em `127.0.0.1` com nomes, falas e títulos inventados.
+
+### Plano unitário (`test_browser.py`, sem navegador)
+
+| Módulo | O que testar | Casos-limite |
+|---|---|---|
+| `core/secure_fs.py` | pastas 700 e arquivos 600 | pasta nova; pasta existente 755 corrigida; arquivos já gravados 644 corrigidos; `import`, `session.json` e biblioteca gravados com 600 |
+| `browser/masking.py` — URL | domínio e caminho mascarados | locatário em `<x>-my.sharepoint.com` e `<x>.sharepoint.com`, domínios da Microsoft conhecidos mantidos, domínio desconhecido, GUID, números, ids base64 (`b!…`), segmentos com e-mail, valores de query, fragmento descartado, hipótese `media/transcripts/…/streamContent` reconhecida |
+| `browser/masking.py` — rótulos | só vocabulário de interface | "Baixar transcrição" mantido; título ou nome de pessoa no rótulo trocado por `…`; contagem de palavras mascaradas |
+| `browser/masking.py` — varredura | `find_leaks` sobre o relatório | qualquer string de entrada proibida (nomes, falas, título, id completo) detectada |
+| `browser/chrome.py` | extra ausente | mensagem com `pip install "cli-anything-teams[browser]"` quando `playwright` não importa; caminho do perfil em `$CLI_ANYTHING_TEAMS_HOME/chrome-profile` |
+| `browser/auth.py` | estado sem navegador | sem perfil → `no_profile`; perfil sem registro de login → `unknown`; `logout` move o perfil para a Lixeira (HOME temporário) e não toca em nada fora da pasta da CLI |
+
+### Plano com o Chrome instalado (`test_browser.py`, pulado sem Playwright/Chrome)
+
+- Chrome abre com o perfil dedicado (pasta criada com 700) e fecha.
+- `auth status --check` sobre uma página local que redireciona para uma página
+  de login sintética → estado `signed_out`.
+- `meeting probe` sobre três páginas sintéticas:
+  1. recapitulação com aba "Transcrição", botão "Baixar" (habilitado e
+     desabilitado), painel virtualizado (`aria-setsize` > itens no DOM) e uma
+     requisição `/_api/v2.1/drives/<id>/items/<id>/media/transcripts/<guid>/streamContent`
+     que devolve um VTT sintético;
+  2. página sem painel nem botão;
+  3. página que redireciona para o login → relatório com `session: "signed_out"`.
+- Em todos: o relatório não contém nenhuma das strings sintéticas proibidas
+  (`find_leaks` vazio), é gravado com 600 fora do repositório, e a sonda não
+  clica em nada além da aba de transcrição (a página sintética conta cliques em
+  botões "perigosos" e o teste exige zero).
+
+### E2E (`test_full_e2e.py`)
+
+- `auth --help`, `meeting --help`; `--json auth status` sem perfil;
+  `auth logout` sem perfil (nada a fazer, código 0).
+- Sem o extra: `meeting probe` com `CLI_ANYTHING_TEAMS_DISABLE_BROWSER=1` →
+  mensagem de instalação e código 1.
+- Permissões: `transcript import` cria `$CLI_ANYTHING_TEAMS_HOME` com 700 e o JSON
+  com 600.
+
+## Parte 7 — Resultados da etapa 2 (reconhecimento)
+
+Executado em 02/12/2026, macOS (Apple Silicon), Python 3.13, ambiente virtual
+isolado com `pip install -e ".[dev,browser]"` (Playwright 1.65) e o Google Chrome
+158 instalado; `HOME` e `CLI_ANYTHING_TEAMS_HOME` temporários. Os testes com
+navegador abrem o Chrome sem janela com perfis temporários e o fecham ao final.
+
+```bash
+CLI_ANYTHING_FORCE_INSTALLED=1 python -m pytest cli_anything/teams/tests -v --tb=short
+```
+
+```
+============================= test session starts ==============================
+platform darwin -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0 -- .venv/bin/python
+
+cli_anything/teams/tests/test_browser.py::TestPermissions::test_new_state_is_private PASSED [  0%]
+cli_anything/teams/tests/test_browser.py::TestPermissions::test_existing_state_is_tightened PASSED [  0%]
+cli_anything/teams/tests/test_browser.py::TestPermissions::test_chrome_profile_files_left_alone PASSED [  1%]
+cli_anything/teams/tests/test_browser.py::TestPermissions::test_output_outside_state_not_forced PASSED [  1%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_host[teams.microsoft.com-teams.microsoft.com] PASSED [  2%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_host[login.microsoftonline.com-login.microsoftonline.com] PASSED [  2%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_host[acmesynthetic-my.sharepoint.com-<tenant>-my.sharepoint.com] PASSED [  2%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_host[acmesynthetic.sharepoint.com-<tenant>.sharepoint.com] PASSED [  3%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_host[statics.teams.cdn.office.net-statics.teams.cdn.office.net] PASSED [  3%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_host[example.org-<other-domain>] PASSED [  4%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_host[127.0.0.1-<local>] PASSED [  4%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_url_hypothesis_path PASSED [  4%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_url_personal_site_and_numbers PASSED [  5%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_url_unknown_segments PASSED [  5%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_safe_label PASSED [  6%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_safe_token[transcript-list-True] PASSED [  6%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_safe_token[fui-Button-True] PASSED [  6%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_safe_token[aria-setsize-True] PASSED [  7%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_safe_token[item-3f2a9c1e-7b4d-False] PASSED [  7%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_safe_token[19:abc@thread-False] PASSED [  8%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_safe_token[xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-False] PASSED [  8%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_safe_token[user12345-False] PASSED [  8%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_find_leaks PASSED [  9%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_transcript_request_hint PASSED [  9%]
+cli_anything/teams/tests/test_browser.py::TestAuthOffline::test_profile_path_is_inside_state PASSED [ 10%]
+cli_anything/teams/tests/test_browser.py::TestAuthOffline::test_status_no_profile PASSED [ 10%]
+cli_anything/teams/tests/test_browser.py::TestAuthOffline::test_status_profile_without_login PASSED [ 10%]
+cli_anything/teams/tests/test_browser.py::TestAuthOffline::test_classify PASSED [ 11%]
+cli_anything/teams/tests/test_browser.py::TestAuthOffline::test_logout_to_trash PASSED [ 11%]
+cli_anything/teams/tests/test_browser.py::TestAuthOffline::test_logout_delete_per_file PASSED [ 12%]
+cli_anything/teams/tests/test_browser.py::TestAuthOffline::test_logout_refuses_open_profile PASSED [ 12%]
+cli_anything/teams/tests/test_browser.py::TestAuthOffline::test_missing_extra_message PASSED [ 12%]
+cli_anything/teams/tests/test_browser.py::TestWithChrome::test_profile_opens_private_and_closes PASSED [ 13%]
+cli_anything/teams/tests/test_browser.py::TestWithChrome::test_status_check_signed_out_and_in PASSED [ 13%]
+cli_anything/teams/tests/test_browser.py::TestWithChrome::test_probe_recap_page PASSED [ 14%]
+cli_anything/teams/tests/test_browser.py::TestWithChrome::test_probe_empty_page_and_login_redirect PASSED [ 14%]
+cli_anything/teams/tests/test_browser.py::TestWithChrome::test_probe_goes_through_launcher_page PASSED [ 14%]
+cli_anything/teams/tests/test_browser.py::TestWithChrome::test_probe_rejects_plain_http_remote PASSED [ 15%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_vtt_full PASSED [ 15%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_vtt_without_hours PASSED [ 16%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_vtt_comma PASSED [ 16%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_vtt_invalid[] PASSED [ 16%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_vtt_invalid[abc] PASSED [ 17%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_vtt_invalid[00:61:00.000] PASSED [ 17%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_vtt_invalid[1:2] PASSED [ 18%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_vtt_invalid[00:00:00.0000] PASSED [ 18%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_clock_classic_short_fraction PASSED [ 18%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_clock_minutes_seconds PASSED [ 19%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_clock_invalid PASSED [ 19%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_format PASSED  [ 20%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_fixture_structure PASSED [ 20%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_fixture_is_crlf_without_bom PASSED [ 20%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_bom_and_lf PASSED [ 21%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_lone_cr PASSED [ 21%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_empty_file PASSED [ 22%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_whitespace_and_bom_only PASSED [ 22%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_header_only PASSED [ 22%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_missing_header_warns PASSED [ 23%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_not_vtt PASSED [ 23%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_note_and_style_blocks_skipped PASSED [ 24%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_cue_without_speaker PASSED [ 24%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_cue_settings_ignored PASSED [ 24%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_end_before_start_is_error PASSED [ 25%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_bad_timestamp_is_error PASSED [ 25%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_orphan_text_appended_with_warning PASSED [ 26%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_two_lines_before_timing_is_error PASSED [ 26%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_non_utf8_is_error PASSED [ 26%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_generic_id_has_no_utterance_key PASSED [ 27%]
+cli_anything/teams/tests/test_core.py::TestPayload::test_multiline_voice PASSED [ 27%]
+cli_anything/teams/tests/test_core.py::TestPayload::test_voice_with_class_and_entities PASSED [ 28%]
+cli_anything/teams/tests/test_core.py::TestPayload::test_multiple_voices PASSED [ 28%]
+cli_anything/teams/tests/test_core.py::TestPayload::test_voice_without_close PASSED [ 28%]
+cli_anything/teams/tests/test_core.py::TestPayload::test_styling_tags_removed PASSED [ 29%]
+cli_anything/teams/tests/test_core.py::TestPayload::test_empty_payload PASSED [ 29%]
+cli_anything/teams/tests/test_core.py::TestPayload::test_special_characters_in_name PASSED [ 30%]
+cli_anything/teams/tests/test_core.py::TestDocxParser::test_extract_paragraphs_br_and_tab PASSED [ 30%]
+cli_anything/teams/tests/test_core.py::TestDocxParser::test_classic_fixture PASSED [ 30%]
+cli_anything/teams/tests/test_core.py::TestDocxParser::test_modern_fixture PASSED [ 31%]
+cli_anything/teams/tests/test_core.py::TestDocxParser::test_modern_backwards_time_is_text PASSED [ 31%]
+cli_anything/teams/tests/test_core.py::TestDocxParser::test_classic_single_line_entry PASSED [ 32%]
+cli_anything/teams/tests/test_core.py::TestDocxParser::test_not_a_zip PASSED [ 32%]
+cli_anything/teams/tests/test_core.py::TestDocxParser::test_zip_without_document PASSED [ 32%]
+cli_anything/teams/tests/test_core.py::TestDocxParser::test_empty_document PASSED [ 33%]
+cli_anything/teams/tests/test_core.py::TestDocxParser::test_unrecognized_document PASSED [ 33%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_display_name PASSED [ 34%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_same_utterance_joined_despite_long_pause PASSED [ 34%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_pause_limit PASSED [ 34%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_negative_gap_rejected PASSED [ 35%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_speaker_change_splits PASSED [ 35%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_interjection_inside_utterance PASSED [ 36%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_unknown_speakers_grouped PASSED [ 36%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_sort_out_of_order PASSED [ 36%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_talk_time_no_double_count PASSED [ 37%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_language PASSED [ 37%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_normalize_fixture PASSED [ 38%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_normalize_max_gap_zero PASSED [ 38%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_normalize_reorders_with_warning PASSED [ 38%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_regroup PASSED [ 39%]
+cli_anything/teams/tests/test_core.py::TestTranscript::test_import_save_load PASSED [ 39%]
+cli_anything/teams/tests/test_core.py::TestTranscript::test_unsupported_extension PASSED [ 40%]
+cli_anything/teams/tests/test_core.py::TestTranscript::test_missing_file PASSED [ 40%]
+cli_anything/teams/tests/test_core.py::TestTranscript::test_empty_docx_file PASSED [ 40%]
+cli_anything/teams/tests/test_core.py::TestTranscript::test_load_wrong_schema PASSED [ 41%]
+cli_anything/teams/tests/test_core.py::TestTranscript::test_load_invalid_json PASSED [ 41%]
+cli_anything/teams/tests/test_core.py::TestTranscript::test_load_any_regroups PASSED [ 42%]
+cli_anything/teams/tests/test_core.py::TestTranscript::test_info_and_speakers PASSED [ 42%]
+cli_anything/teams/tests/test_core.py::TestSession::test_state_dir_env PASSED [ 42%]
+cli_anything/teams/tests/test_core.py::TestSession::test_current_roundtrip PASSED [ 43%]
+cli_anything/teams/tests/test_core.py::TestSession::test_default_output_path PASSED [ 43%]
+cli_anything/teams/tests/test_core.py::TestExport::test_markdown PASSED  [ 44%]
+cli_anything/teams/tests/test_core.py::TestExport::test_markdown_without_timestamps PASSED [ 44%]
+cli_anything/teams/tests/test_core.py::TestExport::test_full_names PASSED [ 44%]
+cli_anything/teams/tests/test_core.py::TestExport::test_text PASSED      [ 45%]
+cli_anything/teams/tests/test_core.py::TestExport::test_json PASSED      [ 45%]
+cli_anything/teams/tests/test_core.py::TestExport::test_unknown_format PASSED [ 46%]
+cli_anything/teams/tests/test_core.py::TestExport::test_unknown_speaker_label PASSED [ 46%]
+cli_anything/teams/tests/test_core.py::TestExport::test_estimated_note_for_modern_docx PASSED [ 46%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_help PASSED [ 47%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_version PASSED [ 47%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_import_vtt_json PASSED [ 48%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_import_default_location_and_current PASSED [ 48%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_import_stdout PASSED [ 48%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_import_docx_classic PASSED [ 49%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_import_docx_modern PASSED [ 49%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_export_md_from_current PASSED [ 50%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_export_md_no_timestamps_to_file PASSED [ 50%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_export_txt PASSED [ 51%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_export_json PASSED [ 51%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_export_json_wrapper PASSED [ 51%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_export_regroup PASSED [ 52%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_export_full_names PASSED [ 52%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_global_transcript_option PASSED [ 53%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_speakers PASSED [ 53%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_info PASSED [ 53%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_error_empty_file PASSED [ 54%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_error_unsupported_extension PASSED [ 54%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_error_vtt_without_cues PASSED [ 55%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_error_no_current PASSED [ 55%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_repl_scripted PASSED [ 55%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_import_folder_and_reimport PASSED [ 56%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_import_several_files_with_one_bad PASSED [ 56%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_import_single_status_and_date PASSED [ 57%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_output_option_rejected_in_batch PASSED [ 57%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_list_json_and_filters PASSED [ 57%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_list_human_table PASSED [ 58%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_list_empty PASSED [ 58%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_export_by_id PASSED [ 59%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_search_json PASSED [ 59%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_search_human PASSED [ 59%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_v1_transcript_listed_and_searched PASSED [ 60%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_nfd_and_nfc_names_align_and_share_id PASSED [ 60%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_repl_list_and_search PASSED [ 61%]
+cli_anything/teams/tests/test_full_e2e.py::TestStage2CLI::test_help PASSED [ 61%]
+cli_anything/teams/tests/test_full_e2e.py::TestStage2CLI::test_status_and_logout_without_profile PASSED [ 61%]
+cli_anything/teams/tests/test_full_e2e.py::TestStage2CLI::test_missing_extra PASSED [ 62%]
+cli_anything/teams/tests/test_full_e2e.py::TestStage2CLI::test_state_permissions PASSED [ 62%]
+cli_anything/teams/tests/test_full_e2e.py::TestStage2CLI::test_probe_synthetic_page PASSED [ 63%]
+cli_anything/teams/tests/test_full_e2e.py::TestRealExport::test_real_vtt_aggregates SKIPPED [ 63%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_pattern[[Acme_RJ] - Portal do Aluno - Kickoff.vtt-expected0] PASSED [ 63%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_pattern[[ACME_RJ]- Portal do Aluno - Revis\xe3o.vtt-expected1] PASSED [ 64%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_pattern[[ Acme_RJ ]  -  Portal  do Aluno  -  Kickoff .vtt-expected2] PASSED [ 64%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_pattern[[acme_rj]-Portal do Aluno - Kickoff.docx-expected3] PASSED [ 65%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_pattern[[Lumen] - Metro-DF - Valida\xe7\xe3o.vtt-expected4] PASSED [ 65%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_pattern[[Lumen] - App - Sprint 3 - parte 2.vtt-expected5] PASSED [ 65%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_pattern[[Lumen] - App -Sprint 3.vtt-expected6] PASSED [ 66%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_not_pattern_leaves_fields_empty[reuniao_solta.vtt] PASSED [ 66%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_not_pattern_leaves_fields_empty[Acme - Portal - Kickoff.vtt] PASSED [ 67%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_not_pattern_leaves_fields_empty[[] - Portal - Kickoff.vtt] PASSED [ 67%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_not_pattern_leaves_fields_empty[[Acme] - Portal do Aluno.vtt] PASSED [ 67%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_not_pattern_leaves_fields_empty[[Acme] - Metro-DF.vtt] PASSED [ 68%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_not_pattern_leaves_fields_empty[[Acme] Portal - Kickoff.vtt] PASSED [ 68%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_not_pattern_leaves_fields_empty[] PASSED [ 69%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_client_key_unifies_case_and_separators PASSED [ 69%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_arg PASSED [ 69%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[3 de outubro de 2026, 14:00-expected0] PASSED [ 70%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[3 de mar\xe7o de 2026-expected1] PASSED [ 70%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[October 3, 2026, 2:00PM-expected2] PASSED [ 71%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[3 October 2026-expected3] PASSED [ 71%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[2026-10-03-expected4] PASSED [ 71%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[25/04/2026 10:00-expected5] PASSED [ 72%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[4/25/2026 10:00 AM-expected6] PASSED [ 72%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[03/04/2026-None] PASSED [ 73%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[31 de fevereiro de 2026-None] PASSED [ 73%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[sem data aqui-None] PASSED [ 73%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[None-None] PASSED [ 74%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_vtt_date_is_estimated_from_mtime PASSED [ 74%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_manual_date_wins PASSED [ 75%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_docx_header_date PASSED [ 75%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_unknown_date PASSED [ 75%]
+cli_anything/teams/tests/test_library.py::TestSchemaV1::test_upgrade_with_source_present PASSED [ 76%]
+cli_anything/teams/tests/test_library.py::TestSchemaV1::test_upgrade_without_source_has_no_date PASSED [ 76%]
+cli_anything/teams/tests/test_library.py::TestSchemaV1::test_upgrade_with_changed_source_has_no_date PASSED [ 77%]
+cli_anything/teams/tests/test_library.py::TestSchemaV1::test_unsupported_version PASSED [ 77%]
+cli_anything/teams/tests/test_library.py::TestTextSearch::test_fold PASSED [ 77%]
+cli_anything/teams/tests/test_library.py::TestTextSearch::test_literal_ignores_case_and_accents PASSED [ 78%]
+cli_anything/teams/tests/test_library.py::TestTextSearch::test_literal_whitespace_and_special_chars PASSED [ 78%]
+cli_anything/teams/tests/test_library.py::TestTextSearch::test_expanding_characters_keep_positions PASSED [ 79%]
+cli_anything/teams/tests/test_library.py::TestTextSearch::test_regex PASSED [ 79%]
+cli_anything/teams/tests/test_library.py::TestTextSearch::test_regex_empty_matches_ignored PASSED [ 79%]
+cli_anything/teams/tests/test_library.py::TestTextSearch::test_errors PASSED [ 80%]
+cli_anything/teams/tests/test_library.py::TestImport::test_import_then_kept PASSED [ 80%]
+cli_anything/teams/tests/test_library.py::TestImport::test_changed_content_same_path_updates PASSED [ 81%]
+cli_anything/teams/tests/test_library.py::TestImport::test_same_content_other_name_is_kept PASSED [ 81%]
+cli_anything/teams/tests/test_library.py::TestImport::test_same_name_other_folder_other_content_is_new_entry PASSED [ 81%]
+cli_anything/teams/tests/test_library.py::TestImport::test_date_change_updates_and_manual_date_is_preserved PASSED [ 82%]
+cli_anything/teams/tests/test_library.py::TestImport::test_max_gap_kept_unless_given PASSED [ 82%]
+cli_anything/teams/tests/test_library.py::TestImport::test_v1_entry_is_upgraded_on_reimport PASSED [ 83%]
+cli_anything/teams/tests/test_library.py::TestImport::test_explicit_output_bypasses_library PASSED [ 83%]
+cli_anything/teams/tests/test_library.py::TestImport::test_collect_sources PASSED [ 83%]
+cli_anything/teams/tests/test_library.py::TestList::test_all_sorted_newest_first PASSED [ 84%]
+cli_anything/teams/tests/test_library.py::TestList::test_undated_last PASSED [ 84%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters0-2] PASSED [ 85%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters1-2] PASSED [ 85%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters2-1] PASSED [ 85%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters3-2] PASSED [ 86%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters4-1] PASSED [ 86%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters5-1] PASSED [ 87%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters6-1] PASSED [ 87%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters7-1] PASSED [ 87%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters8-1] PASSED [ 88%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters9-3] PASSED [ 88%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters10-4] PASSED [ 89%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters11-3] PASSED [ 89%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters12-2] PASSED [ 89%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters13-1] PASSED [ 90%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters14-1] PASSED [ 90%]
+cli_anything/teams/tests/test_library.py::TestList::test_date_filter_excludes_and_counts_undated PASSED [ 91%]
+cli_anything/teams/tests/test_library.py::TestList::test_broken_file_is_skipped PASSED [ 91%]
+cli_anything/teams/tests/test_library.py::TestList::test_empty_library PASSED [ 91%]
+cli_anything/teams/tests/test_library.py::TestList::test_resolve_id PASSED [ 92%]
+cli_anything/teams/tests/test_library.py::TestSearch::test_accent_and_case_insensitive PASSED [ 92%]
+cli_anything/teams/tests/test_library.py::TestSearch::test_hit_has_meeting_time_speaker PASSED [ 93%]
+cli_anything/teams/tests/test_library.py::TestSearch::test_time_of_segment_inside_block PASSED [ 93%]
+cli_anything/teams/tests/test_library.py::TestSearch::test_context PASSED [ 93%]
+cli_anything/teams/tests/test_library.py::TestSearch::test_filters PASSED [ 94%]
+cli_anything/teams/tests/test_library.py::TestSearch::test_regex PASSED  [ 94%]
+cli_anything/teams/tests/test_library.py::TestSearch::test_limit PASSED  [ 95%]
+cli_anything/teams/tests/test_library.py::TestSearch::test_no_hits_and_errors PASSED [ 95%]
+cli_anything/teams/tests/test_library.py::TestSearch::test_v1_transcript_is_searched PASSED [ 95%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_strings_really_differ PASSED [ 96%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_id_and_fields_are_nfc[[O\u0301tica_SP] - Previsa\u0303o de Orc\u0327amentos - Reunia\u0303o de alinhamento.vtt] PASSED [ 96%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_id_and_fields_are_nfc[[\xd3tica_SP] - Previs\xe3o de Or\xe7amentos - Reuni\xe3o de alinhamento.vtt] PASSED [ 97%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_both_forms_give_same_id PASSED [ 97%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_resolve_id_accepts_both_forms PASSED [ 97%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_legacy_id_still_accessible PASSED [ 98%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_reimport_of_legacy_entry_is_not_duplicated PASSED [ 98%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_list_shows_nfc_for_legacy_entry PASSED [ 99%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_search_and_filters_unchanged PASSED [ 99%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_display_width PASSED [100%]
+
+======================= 248 passed, 1 skipped in 35.28s ========================
+```
+
+### Resumo
+
+- **248 aprovados, 0 falhos, 1 pulado** (249 coletados) em ~35 s.
+  - `test_browser.py`: 38 (permissões, mascaramento, estado de login sem
+    navegador, e 6 com o Chrome instalado sobre páginas sintéticas).
+  - `test_full_e2e.py::TestStage2CLI`: 5 pelo comando instalado.
+  - O pulado continua sendo o teste opcional com VTT real.
+- Em todas as sondas sintéticas: `find_leaks` vazio para nomes, falas, título,
+  ids, token e data inventados; relatório com 600 numa pasta 700; nenhum clique
+  nos botões "perigosos" (contador do servidor = 0).
+
+### Verificações manuais sem login (fora do repositório)
+
+Rodadas com `CLI_ANYTHING_TEAMS_HOME` temporário; nenhum dado de reunião
+envolvido.
+
+| Verificação | Resultado |
+|---|---|
+| Instalação sem o extra (venv separado, só `pip install -e .`) | `meeting probe` sai com código 1 e a mensagem `pip install "cli-anything-teams[browser]"`; `auth status` e `transcript list` funcionam |
+| `auth status --check` com perfil novo no Teams real | `signed_out`; antes do ajuste, a primeira leitura em `teams.microsoft.com/v2/` dava falso `signed_in` — agora são exigidas 3 leituras seguidas com conta MSAL |
+| `auth login --timeout 25` sem digitar nada | janela visível do Chrome com o perfil dedicado abre e fecha; código 1 com "login não detectado" |
+| `meeting probe` num link `teams.microsoft.com/l/meetingrecap?...` inventado | passa pela tela `/dl/launcher/` escolhendo "usar o aplicativo Web", termina em `login.microsoftonline.com`, `session: signed_out`; relatório 600 |
+| Processos do Chrome com o perfil da CLI depois dos testes | nenhum |
+
+### Lacunas de cobertura
+
+- **Nada foi verificado com sessão ativa**: detecção de login depois do MFA,
+  estrutura real da recapitulação, painel de transcrição, controle de download e
+  a hipótese `media/transcripts/…/streamContent` dependem de o dono rodar
+  `auth login` e `meeting probe` num link dele.
+- O vocabulário de rótulos e de caminhos é fixo; rótulos desconhecidos viram `…`
+  (perde informação, mas não vaza). Ajustar depois do primeiro relatório real.
+
+## Parte 8 — Detecção de login, trava de ingresso e modo agenda
+
+### Defeito
+
+Com o login real do dono, `auth login` ficou em "pending" para sempre. Causa
+(confirmada com a sessão real, só nomes e contagens): o Teams web roda em
+`teams.cloud.microsoft` com MSAL v4, cujas chaves são
+`msal.2|<homeId>|login.windows.net|idtoken|…` e `msal.2.account.keys` (valores
+cifrados); o detector só conhecia `…-idtoken-…` e `msal.account.keys`. Além
+disso, um `SingletonLock` órfão (Chrome encerrado à força) fazia a CLI dizer que
+o perfil estava em uso.
+
+### Plano (casos novos, todos sintéticos)
+
+| Área | Casos |
+|---|---|
+| tipo de página | `teams.cloud.microsoft`, `teams.microsoft.com`, subdomínios, lançador nos dois hosts, login, outra página da Microsoft, outro domínio |
+| sinais | cookies de sessão por **nome** (anônimo vs. com `authtoken`/`skypetoken_asm`; mesmo nome em outro host não conta; valores nunca aparecem); combinações de host, formulário, cookie, MSAL |
+| leitura real no Chrome | só chaves MSAL v4 → sessão; só cookie → sessão; só interface → indeterminado com explicação; host não-Teams com chaves → indeterminado |
+| diagnóstico | arquivo 600 em pasta 700; formas de chaves com `<guid>`, `<email>`, `https://<host>`; nenhum valor de armazenamento |
+| login | linhas de progresso sem URL; dica após o tempo; Enter validado pela página (`owner_confirmed`); tempo esgotado com a última leitura explicada |
+| lock do perfil | PID morto → livre; PID vivo que não é Chrome com o perfil → livre; lock de outra máquina → em uso; perfil aberto por outro processo → `status --check` e `probe` falham em < 5 s dizendo quem segura |
+| trava de ingresso | lançador de `/meet/` cujo botão tem rótulo acessível "Ingressar…" não é atravessado; tela de pré-entrada: nenhum clique, câmera/microfone negados; vocabulário proibido (ingressar, join, gravação, aceitar, enviar, câmera) e permitido (recapitulação, transcrição, mês anterior, "Gravações e transcrições") |
+| modo agenda | página sintética com app de calendário em iframe `/hosted/calendar/view/month`, "Ir para o mês anterior", evento com título e hora, cartão com "Ingressar", "Aceitar" e "Exibir recapitulação"; acha o evento um mês antes, abre a recapitulação, lê o painel, nenhum clique proibido, título ausente do relatório; título inexistente |
+
+### Resultado
+
+```bash
+CLI_ANYTHING_FORCE_INSTALLED=1 python -m pytest cli_anything/teams/tests -v --tb=short
+```
+
+```
+============================= test session starts ==============================
+platform darwin -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0 -- .venv/bin/python
+
+cli_anything/teams/tests/test_browser.py::TestPermissions::test_new_state_is_private PASSED [  0%]
+cli_anything/teams/tests/test_browser.py::TestPermissions::test_existing_state_is_tightened PASSED [  0%]
+cli_anything/teams/tests/test_browser.py::TestPermissions::test_chrome_profile_files_left_alone PASSED [  1%]
+cli_anything/teams/tests/test_browser.py::TestPermissions::test_output_outside_state_not_forced PASSED [  1%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_host[teams.microsoft.com-teams.microsoft.com] PASSED [  1%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_host[login.microsoftonline.com-login.microsoftonline.com] PASSED [  2%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_host[acmesynthetic-my.sharepoint.com-<tenant>-my.sharepoint.com] PASSED [  2%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_host[acmesynthetic.sharepoint.com-<tenant>.sharepoint.com] PASSED [  2%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_host[statics.teams.cdn.office.net-statics.teams.cdn.office.net] PASSED [  3%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_host[example.org-<other-domain>] PASSED [  3%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_host[127.0.0.1-<local>] PASSED [  3%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_url_hypothesis_path PASSED [  4%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_url_personal_site_and_numbers PASSED [  4%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_url_unknown_segments PASSED [  4%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_safe_label PASSED [  5%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_safe_token[transcript-list-True] PASSED [  5%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_safe_token[fui-Button-True] PASSED [  5%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_safe_token[aria-setsize-True] PASSED [  6%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_safe_token[item-3f2a9c1e-7b4d-False] PASSED [  6%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_safe_token[19:abc@thread-False] PASSED [  6%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_safe_token[xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx-False] PASSED [  7%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_safe_token[user12345-False] PASSED [  7%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_find_leaks PASSED [  7%]
+cli_anything/teams/tests/test_browser.py::TestMasking::test_transcript_request_hint PASSED [  8%]
+cli_anything/teams/tests/test_browser.py::TestAuthOffline::test_profile_path_is_inside_state PASSED [  8%]
+cli_anything/teams/tests/test_browser.py::TestAuthOffline::test_status_no_profile PASSED [  8%]
+cli_anything/teams/tests/test_browser.py::TestAuthOffline::test_status_profile_without_login PASSED [  9%]
+cli_anything/teams/tests/test_browser.py::TestAuthOffline::test_classify PASSED [  9%]
+cli_anything/teams/tests/test_browser.py::TestAuthOffline::test_logout_to_trash PASSED [  9%]
+cli_anything/teams/tests/test_browser.py::TestAuthOffline::test_logout_delete_per_file PASSED [ 10%]
+cli_anything/teams/tests/test_browser.py::TestAuthOffline::test_logout_refuses_open_profile PASSED [ 10%]
+cli_anything/teams/tests/test_browser.py::TestAuthOffline::test_missing_extra_message PASSED [ 10%]
+cli_anything/teams/tests/test_browser.py::TestWithChrome::test_profile_opens_private_and_closes PASSED [ 11%]
+cli_anything/teams/tests/test_browser.py::TestWithChrome::test_status_check_signed_out_and_in PASSED [ 11%]
+cli_anything/teams/tests/test_browser.py::TestWithChrome::test_probe_recap_page PASSED [ 12%]
+cli_anything/teams/tests/test_browser.py::TestWithChrome::test_probe_empty_page_and_login_redirect PASSED [ 12%]
+cli_anything/teams/tests/test_browser.py::TestWithChrome::test_probe_goes_through_launcher_page PASSED [ 12%]
+cli_anything/teams/tests/test_browser.py::TestWithChrome::test_probe_rejects_plain_http_remote PASSED [ 13%]
+cli_anything/teams/tests/test_browser.py::TestDetection::test_host_kind[teams.cloud.microsoft-/-teams] PASSED [ 13%]
+cli_anything/teams/tests/test_browser.py::TestDetection::test_host_kind[teams.microsoft.com-/v2/-teams] PASSED [ 13%]
+cli_anything/teams/tests/test_browser.py::TestDetection::test_host_kind[x.teams.cloud.microsoft-/-teams] PASSED [ 14%]
+cli_anything/teams/tests/test_browser.py::TestDetection::test_host_kind[teams.microsoft.com-/dl/launcher/launcher.html-launcher] PASSED [ 14%]
+cli_anything/teams/tests/test_browser.py::TestDetection::test_host_kind[teams.cloud.microsoft-/dl/launcher/launcher.html-launcher] PASSED [ 14%]
+cli_anything/teams/tests/test_browser.py::TestDetection::test_host_kind[login.microsoftonline.com-/common/oauth2-login] PASSED [ 15%]
+cli_anything/teams/tests/test_browser.py::TestDetection::test_host_kind[outlook.office.com-/mail-microsoft] PASSED [ 15%]
+cli_anything/teams/tests/test_browser.py::TestDetection::test_host_kind[example.org-/-other] PASSED [ 15%]
+cli_anything/teams/tests/test_browser.py::TestDetection::test_cookie_signals_names_only PASSED [ 16%]
+cli_anything/teams/tests/test_browser.py::TestDetection::test_classify_combinations PASSED [ 16%]
+cli_anything/teams/tests/test_browser.py::TestDetection::test_explain_has_no_url PASSED [ 16%]
+cli_anything/teams/tests/test_browser.py::TestDetection::test_key_shape[name0-msal.2|<guid>.<guid>|login.windows.net|idtoken|x] PASSED [ 17%]
+cli_anything/teams/tests/test_browser.py::TestDetection::test_key_shape[tmp.auth.v1.x.Token.https://acmesintetica-my.sharepoint.com/-tmp.auth.v1.x.Token.https://<host>/] PASSED [ 17%]
+cli_anything/teams/tests/test_browser.py::TestDetection::test_key_shape[cache.fulana@acmesintetica.example-<email>] PASSED [ 17%]
+cli_anything/teams/tests/test_browser.py::TestDetection::test_key_shape[19:fulana@acme.example-19:<email>] PASSED [ 18%]
+cli_anything/teams/tests/test_browser.py::TestDetection::test_key_shape[user-1234567-user-<n>] PASSED [ 18%]
+cli_anything/teams/tests/test_browser.py::TestDetection::test_confirm_reading PASSED [ 18%]
+cli_anything/teams/tests/test_browser.py::TestProfileLock::test_stale_lock_dead_pid_is_free PASSED [ 19%]
+cli_anything/teams/tests/test_browser.py::TestProfileLock::test_live_pid_that_is_not_chrome_is_free PASSED [ 19%]
+cli_anything/teams/tests/test_browser.py::TestProfileLock::test_lock_from_other_host_counts PASSED [ 19%]
+cli_anything/teams/tests/test_browser.py::TestProfileLock::test_describe_command PASSED [ 20%]
+cli_anything/teams/tests/test_browser.py::TestDetectionWithChrome::test_msal_v4_keys_without_cookie PASSED [ 20%]
+cli_anything/teams/tests/test_browser.py::TestDetectionWithChrome::test_session_cookie_without_msal PASSED [ 20%]
+cli_anything/teams/tests/test_browser.py::TestDetectionWithChrome::test_app_shell_alone_is_not_enough PASSED [ 21%]
+cli_anything/teams/tests/test_browser.py::TestDetectionWithChrome::test_login_reports_progress_and_accepts_confirmation PASSED [ 21%]
+cli_anything/teams/tests/test_browser.py::TestDetectionWithChrome::test_login_times_out_with_explanation PASSED [ 21%]
+cli_anything/teams/tests/test_browser.py::TestDetectionWithChrome::test_busy_profile_fails_fast PASSED [ 22%]
+cli_anything/teams/tests/test_browser.py::TestJoinGuard::test_meet_launcher_is_not_crossed PASSED [ 22%]
+cli_anything/teams/tests/test_browser.py::TestJoinGuard::test_prejoin_screen_no_interaction_no_media PASSED [ 23%]
+cli_anything/teams/tests/test_browser.py::TestJoinGuard::test_forbidden_vocabulary[Ingressar agora-True] PASSED [ 23%]
+cli_anything/teams/tests/test_browser.py::TestJoinGuard::test_forbidden_vocabulary[Join now-True] PASSED [ 23%]
+cli_anything/teams/tests/test_browser.py::TestJoinGuard::test_forbidden_vocabulary[Continuar neste navegador | Ingressar na reuni\xe3o deste navegador-True] PASSED [ 24%]
+cli_anything/teams/tests/test_browser.py::TestJoinGuard::test_forbidden_vocabulary[Iniciar grava\xe7\xe3o-True] PASSED [ 24%]
+cli_anything/teams/tests/test_browser.py::TestJoinGuard::test_forbidden_vocabulary[Aceitar-True] PASSED [ 24%]
+cli_anything/teams/tests/test_browser.py::TestJoinGuard::test_forbidden_vocabulary[Enviar-True] PASSED [ 25%]
+cli_anything/teams/tests/test_browser.py::TestJoinGuard::test_forbidden_vocabulary[Ligar c\xe2mera-True] PASSED [ 25%]
+cli_anything/teams/tests/test_browser.py::TestJoinGuard::test_forbidden_vocabulary[Exibir recapitula\xe7\xe3o-False] PASSED [ 25%]
+cli_anything/teams/tests/test_browser.py::TestJoinGuard::test_forbidden_vocabulary[Transcri\xe7\xe3o-False] PASSED [ 26%]
+cli_anything/teams/tests/test_browser.py::TestJoinGuard::test_forbidden_vocabulary[Ir para o m\xeas anterior-False] PASSED [ 26%]
+cli_anything/teams/tests/test_browser.py::TestJoinGuard::test_forbidden_vocabulary[Grava\xe7\xf5es e transcri\xe7\xf5es-False] PASSED [ 26%]
+cli_anything/teams/tests/test_browser.py::TestCalendarProbe::test_finds_event_and_opens_recap_without_writing_title PASSED [ 27%]
+cli_anything/teams/tests/test_browser.py::TestCalendarProbe::test_title_not_found PASSED [ 27%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_vtt_full PASSED [ 27%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_vtt_without_hours PASSED [ 28%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_vtt_comma PASSED [ 28%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_vtt_invalid[] PASSED [ 28%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_vtt_invalid[abc] PASSED [ 29%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_vtt_invalid[00:61:00.000] PASSED [ 29%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_vtt_invalid[1:2] PASSED [ 29%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_vtt_invalid[00:00:00.0000] PASSED [ 30%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_clock_classic_short_fraction PASSED [ 30%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_clock_minutes_seconds PASSED [ 30%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_clock_invalid PASSED [ 31%]
+cli_anything/teams/tests/test_core.py::TestTimecode::test_format PASSED  [ 31%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_fixture_structure PASSED [ 31%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_fixture_is_crlf_without_bom PASSED [ 32%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_bom_and_lf PASSED [ 32%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_lone_cr PASSED [ 32%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_empty_file PASSED [ 33%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_whitespace_and_bom_only PASSED [ 33%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_header_only PASSED [ 34%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_missing_header_warns PASSED [ 34%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_not_vtt PASSED [ 34%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_note_and_style_blocks_skipped PASSED [ 35%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_cue_without_speaker PASSED [ 35%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_cue_settings_ignored PASSED [ 35%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_end_before_start_is_error PASSED [ 36%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_bad_timestamp_is_error PASSED [ 36%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_orphan_text_appended_with_warning PASSED [ 36%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_two_lines_before_timing_is_error PASSED [ 37%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_non_utf8_is_error PASSED [ 37%]
+cli_anything/teams/tests/test_core.py::TestVttParser::test_generic_id_has_no_utterance_key PASSED [ 37%]
+cli_anything/teams/tests/test_core.py::TestPayload::test_multiline_voice PASSED [ 38%]
+cli_anything/teams/tests/test_core.py::TestPayload::test_voice_with_class_and_entities PASSED [ 38%]
+cli_anything/teams/tests/test_core.py::TestPayload::test_multiple_voices PASSED [ 38%]
+cli_anything/teams/tests/test_core.py::TestPayload::test_voice_without_close PASSED [ 39%]
+cli_anything/teams/tests/test_core.py::TestPayload::test_styling_tags_removed PASSED [ 39%]
+cli_anything/teams/tests/test_core.py::TestPayload::test_empty_payload PASSED [ 39%]
+cli_anything/teams/tests/test_core.py::TestPayload::test_special_characters_in_name PASSED [ 40%]
+cli_anything/teams/tests/test_core.py::TestDocxParser::test_extract_paragraphs_br_and_tab PASSED [ 40%]
+cli_anything/teams/tests/test_core.py::TestDocxParser::test_classic_fixture PASSED [ 40%]
+cli_anything/teams/tests/test_core.py::TestDocxParser::test_modern_fixture PASSED [ 41%]
+cli_anything/teams/tests/test_core.py::TestDocxParser::test_modern_backwards_time_is_text PASSED [ 41%]
+cli_anything/teams/tests/test_core.py::TestDocxParser::test_classic_single_line_entry PASSED [ 41%]
+cli_anything/teams/tests/test_core.py::TestDocxParser::test_not_a_zip PASSED [ 42%]
+cli_anything/teams/tests/test_core.py::TestDocxParser::test_zip_without_document PASSED [ 42%]
+cli_anything/teams/tests/test_core.py::TestDocxParser::test_empty_document PASSED [ 42%]
+cli_anything/teams/tests/test_core.py::TestDocxParser::test_unrecognized_document PASSED [ 43%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_display_name PASSED [ 43%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_same_utterance_joined_despite_long_pause PASSED [ 43%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_pause_limit PASSED [ 44%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_negative_gap_rejected PASSED [ 44%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_speaker_change_splits PASSED [ 45%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_interjection_inside_utterance PASSED [ 45%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_unknown_speakers_grouped PASSED [ 45%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_sort_out_of_order PASSED [ 46%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_talk_time_no_double_count PASSED [ 46%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_language PASSED [ 46%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_normalize_fixture PASSED [ 47%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_normalize_max_gap_zero PASSED [ 47%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_normalize_reorders_with_warning PASSED [ 47%]
+cli_anything/teams/tests/test_core.py::TestNormalizer::test_regroup PASSED [ 48%]
+cli_anything/teams/tests/test_core.py::TestTranscript::test_import_save_load PASSED [ 48%]
+cli_anything/teams/tests/test_core.py::TestTranscript::test_unsupported_extension PASSED [ 48%]
+cli_anything/teams/tests/test_core.py::TestTranscript::test_missing_file PASSED [ 49%]
+cli_anything/teams/tests/test_core.py::TestTranscript::test_empty_docx_file PASSED [ 49%]
+cli_anything/teams/tests/test_core.py::TestTranscript::test_load_wrong_schema PASSED [ 49%]
+cli_anything/teams/tests/test_core.py::TestTranscript::test_load_invalid_json PASSED [ 50%]
+cli_anything/teams/tests/test_core.py::TestTranscript::test_load_any_regroups PASSED [ 50%]
+cli_anything/teams/tests/test_core.py::TestTranscript::test_info_and_speakers PASSED [ 50%]
+cli_anything/teams/tests/test_core.py::TestSession::test_state_dir_env PASSED [ 51%]
+cli_anything/teams/tests/test_core.py::TestSession::test_current_roundtrip PASSED [ 51%]
+cli_anything/teams/tests/test_core.py::TestSession::test_default_output_path PASSED [ 51%]
+cli_anything/teams/tests/test_core.py::TestExport::test_markdown PASSED  [ 52%]
+cli_anything/teams/tests/test_core.py::TestExport::test_markdown_without_timestamps PASSED [ 52%]
+cli_anything/teams/tests/test_core.py::TestExport::test_full_names PASSED [ 52%]
+cli_anything/teams/tests/test_core.py::TestExport::test_text PASSED      [ 53%]
+cli_anything/teams/tests/test_core.py::TestExport::test_json PASSED      [ 53%]
+cli_anything/teams/tests/test_core.py::TestExport::test_unknown_format PASSED [ 53%]
+cli_anything/teams/tests/test_core.py::TestExport::test_unknown_speaker_label PASSED [ 54%]
+cli_anything/teams/tests/test_core.py::TestExport::test_estimated_note_for_modern_docx PASSED [ 54%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_help PASSED [ 54%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_version PASSED [ 55%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_import_vtt_json PASSED [ 55%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_import_default_location_and_current PASSED [ 56%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_import_stdout PASSED [ 56%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_import_docx_classic PASSED [ 56%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_import_docx_modern PASSED [ 57%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_export_md_from_current PASSED [ 57%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_export_md_no_timestamps_to_file PASSED [ 57%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_export_txt PASSED [ 58%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_export_json PASSED [ 58%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_export_json_wrapper PASSED [ 58%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_export_regroup PASSED [ 59%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_export_full_names PASSED [ 59%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_global_transcript_option PASSED [ 59%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_speakers PASSED [ 60%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_info PASSED [ 60%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_error_empty_file PASSED [ 60%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_error_unsupported_extension PASSED [ 61%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_error_vtt_without_cues PASSED [ 61%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_error_no_current PASSED [ 61%]
+cli_anything/teams/tests/test_full_e2e.py::TestCLISubprocess::test_repl_scripted PASSED [ 62%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_import_folder_and_reimport PASSED [ 62%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_import_several_files_with_one_bad PASSED [ 62%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_import_single_status_and_date PASSED [ 63%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_output_option_rejected_in_batch PASSED [ 63%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_list_json_and_filters PASSED [ 63%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_list_human_table PASSED [ 64%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_list_empty PASSED [ 64%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_export_by_id PASSED [ 64%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_search_json PASSED [ 65%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_search_human PASSED [ 65%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_v1_transcript_listed_and_searched PASSED [ 65%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_nfd_and_nfc_names_align_and_share_id PASSED [ 66%]
+cli_anything/teams/tests/test_full_e2e.py::TestLibraryCLI::test_repl_list_and_search PASSED [ 66%]
+cli_anything/teams/tests/test_full_e2e.py::TestStage2CLI::test_help PASSED [ 67%]
+cli_anything/teams/tests/test_full_e2e.py::TestStage2CLI::test_status_and_logout_without_profile PASSED [ 67%]
+cli_anything/teams/tests/test_full_e2e.py::TestStage2CLI::test_missing_extra PASSED [ 67%]
+cli_anything/teams/tests/test_full_e2e.py::TestStage2CLI::test_state_permissions PASSED [ 68%]
+cli_anything/teams/tests/test_full_e2e.py::TestStage2CLI::test_probe_synthetic_page PASSED [ 68%]
+cli_anything/teams/tests/test_full_e2e.py::TestRealExport::test_real_vtt_aggregates SKIPPED [ 68%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_pattern[[Acme_RJ] - Portal do Aluno - Kickoff.vtt-expected0] PASSED [ 69%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_pattern[[ACME_RJ]- Portal do Aluno - Revis\xe3o.vtt-expected1] PASSED [ 69%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_pattern[[ Acme_RJ ]  -  Portal  do Aluno  -  Kickoff .vtt-expected2] PASSED [ 69%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_pattern[[acme_rj]-Portal do Aluno - Kickoff.docx-expected3] PASSED [ 70%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_pattern[[Lumen] - Metro-DF - Valida\xe7\xe3o.vtt-expected4] PASSED [ 70%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_pattern[[Lumen] - App - Sprint 3 - parte 2.vtt-expected5] PASSED [ 70%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_pattern[[Lumen] - App -Sprint 3.vtt-expected6] PASSED [ 71%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_not_pattern_leaves_fields_empty[reuniao_solta.vtt] PASSED [ 71%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_not_pattern_leaves_fields_empty[Acme - Portal - Kickoff.vtt] PASSED [ 71%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_not_pattern_leaves_fields_empty[[] - Portal - Kickoff.vtt] PASSED [ 72%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_not_pattern_leaves_fields_empty[[Acme] - Portal do Aluno.vtt] PASSED [ 72%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_not_pattern_leaves_fields_empty[[Acme] - Metro-DF.vtt] PASSED [ 72%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_not_pattern_leaves_fields_empty[[Acme] Portal - Kickoff.vtt] PASSED [ 73%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_not_pattern_leaves_fields_empty[] PASSED [ 73%]
+cli_anything/teams/tests/test_library.py::TestCatalog::test_client_key_unifies_case_and_separators PASSED [ 73%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_arg PASSED [ 74%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[3 de outubro de 2026, 14:00-expected0] PASSED [ 74%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[3 de mar\xe7o de 2026-expected1] PASSED [ 74%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[October 3, 2026, 2:00PM-expected2] PASSED [ 75%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[3 October 2026-expected3] PASSED [ 75%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[2026-10-03-expected4] PASSED [ 75%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[25/04/2026 10:00-expected5] PASSED [ 76%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[4/25/2026 10:00 AM-expected6] PASSED [ 76%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[03/04/2026-None] PASSED [ 76%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[31 de fevereiro de 2026-None] PASSED [ 77%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[sem data aqui-None] PASSED [ 77%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_date_text[None-None] PASSED [ 78%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_vtt_date_is_estimated_from_mtime PASSED [ 78%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_manual_date_wins PASSED [ 78%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_docx_header_date PASSED [ 79%]
+cli_anything/teams/tests/test_library.py::TestMeetingDate::test_unknown_date PASSED [ 79%]
+cli_anything/teams/tests/test_library.py::TestSchemaV1::test_upgrade_with_source_present PASSED [ 79%]
+cli_anything/teams/tests/test_library.py::TestSchemaV1::test_upgrade_without_source_has_no_date PASSED [ 80%]
+cli_anything/teams/tests/test_library.py::TestSchemaV1::test_upgrade_with_changed_source_has_no_date PASSED [ 80%]
+cli_anything/teams/tests/test_library.py::TestSchemaV1::test_unsupported_version PASSED [ 80%]
+cli_anything/teams/tests/test_library.py::TestTextSearch::test_fold PASSED [ 81%]
+cli_anything/teams/tests/test_library.py::TestTextSearch::test_literal_ignores_case_and_accents PASSED [ 81%]
+cli_anything/teams/tests/test_library.py::TestTextSearch::test_literal_whitespace_and_special_chars PASSED [ 81%]
+cli_anything/teams/tests/test_library.py::TestTextSearch::test_expanding_characters_keep_positions PASSED [ 82%]
+cli_anything/teams/tests/test_library.py::TestTextSearch::test_regex PASSED [ 82%]
+cli_anything/teams/tests/test_library.py::TestTextSearch::test_regex_empty_matches_ignored PASSED [ 82%]
+cli_anything/teams/tests/test_library.py::TestTextSearch::test_errors PASSED [ 83%]
+cli_anything/teams/tests/test_library.py::TestImport::test_import_then_kept PASSED [ 83%]
+cli_anything/teams/tests/test_library.py::TestImport::test_changed_content_same_path_updates PASSED [ 83%]
+cli_anything/teams/tests/test_library.py::TestImport::test_same_content_other_name_is_kept PASSED [ 84%]
+cli_anything/teams/tests/test_library.py::TestImport::test_same_name_other_folder_other_content_is_new_entry PASSED [ 84%]
+cli_anything/teams/tests/test_library.py::TestImport::test_date_change_updates_and_manual_date_is_preserved PASSED [ 84%]
+cli_anything/teams/tests/test_library.py::TestImport::test_max_gap_kept_unless_given PASSED [ 85%]
+cli_anything/teams/tests/test_library.py::TestImport::test_v1_entry_is_upgraded_on_reimport PASSED [ 85%]
+cli_anything/teams/tests/test_library.py::TestImport::test_explicit_output_bypasses_library PASSED [ 85%]
+cli_anything/teams/tests/test_library.py::TestImport::test_collect_sources PASSED [ 86%]
+cli_anything/teams/tests/test_library.py::TestList::test_all_sorted_newest_first PASSED [ 86%]
+cli_anything/teams/tests/test_library.py::TestList::test_undated_last PASSED [ 86%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters0-2] PASSED [ 87%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters1-2] PASSED [ 87%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters2-1] PASSED [ 87%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters3-2] PASSED [ 88%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters4-1] PASSED [ 88%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters5-1] PASSED [ 89%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters6-1] PASSED [ 89%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters7-1] PASSED [ 89%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters8-1] PASSED [ 90%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters9-3] PASSED [ 90%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters10-4] PASSED [ 90%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters11-3] PASSED [ 91%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters12-2] PASSED [ 91%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters13-1] PASSED [ 91%]
+cli_anything/teams/tests/test_library.py::TestList::test_filters[filters14-1] PASSED [ 92%]
+cli_anything/teams/tests/test_library.py::TestList::test_date_filter_excludes_and_counts_undated PASSED [ 92%]
+cli_anything/teams/tests/test_library.py::TestList::test_broken_file_is_skipped PASSED [ 92%]
+cli_anything/teams/tests/test_library.py::TestList::test_empty_library PASSED [ 93%]
+cli_anything/teams/tests/test_library.py::TestList::test_resolve_id PASSED [ 93%]
+cli_anything/teams/tests/test_library.py::TestSearch::test_accent_and_case_insensitive PASSED [ 93%]
+cli_anything/teams/tests/test_library.py::TestSearch::test_hit_has_meeting_time_speaker PASSED [ 94%]
+cli_anything/teams/tests/test_library.py::TestSearch::test_time_of_segment_inside_block PASSED [ 94%]
+cli_anything/teams/tests/test_library.py::TestSearch::test_context PASSED [ 94%]
+cli_anything/teams/tests/test_library.py::TestSearch::test_filters PASSED [ 95%]
+cli_anything/teams/tests/test_library.py::TestSearch::test_regex PASSED  [ 95%]
+cli_anything/teams/tests/test_library.py::TestSearch::test_limit PASSED  [ 95%]
+cli_anything/teams/tests/test_library.py::TestSearch::test_no_hits_and_errors PASSED [ 96%]
+cli_anything/teams/tests/test_library.py::TestSearch::test_v1_transcript_is_searched PASSED [ 96%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_strings_really_differ PASSED [ 96%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_id_and_fields_are_nfc[[O\u0301tica_SP] - Previsa\u0303o de Orc\u0327amentos - Reunia\u0303o de alinhamento.vtt] PASSED [ 97%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_id_and_fields_are_nfc[[\xd3tica_SP] - Previs\xe3o de Or\xe7amentos - Reuni\xe3o de alinhamento.vtt] PASSED [ 97%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_both_forms_give_same_id PASSED [ 97%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_resolve_id_accepts_both_forms PASSED [ 98%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_legacy_id_still_accessible PASSED [ 98%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_reimport_of_legacy_entry_is_not_duplicated PASSED [ 98%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_list_shows_nfc_for_legacy_entry PASSED [ 99%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_search_and_filters_unchanged PASSED [ 99%]
+cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_display_width PASSED [100%]
+
+================== 290 passed, 1 skipped in 90.62s (0:01:30) ===================
+```
+
+- **290 aprovados, 0 falhos, 1 pulado** (291 coletados) em ~91 s. O pulado é o
+  teste opcional com VTT real.
+
+### Validação com a sessão real do dono (fora do repositório; só formas e contagens)
+
+| Verificação | Resultado |
+|---|---|
+| Lock deixado pelo `auth login` encerrado com Ctrl+C | PID morto → perfil tratado como livre |
+| Ctrl+C no `auth login` (simulado num perfil temporário) | Chrome fecha, lock removido, mensagem "login interrompido" |
+| `auth status --check --debug` | `signed_in`; página `teams.cloud.microsoft`; cookie de sessão sim; interface sim; MSAL: 1 conta, 1 id token (depois da correção); 5 leituras; diagnóstico 600 sem `@`, sem nome de pessoa nem do locatário |
+| `meeting probe` com o link de entrada `/meet/…` | para no lançador: o botão "Continuar neste navegador" tem rótulo acessível "Ingressar na reunião deste navegador"; trava bloqueou; nenhum caminho de leitura sem ingressar |
+| `meeting probe --calendar` com o título da reunião mais recente da biblioteca | agenda em visão mensal; achado 1 mês para trás (2 ocorrências); rótulo do evento com hora e dia, sem organizador; cartão com "Exibir recapitulação" (e um botão proibido, não clicado); player do Stream com abas Anotações/Transcrição; painel virtualizado com 33 de 500 falas no DOM; título ausente do relatório |
+| Requisição da transcrição | `GET …/_api_cached/v2.1/drives/<id>/items/<id>/cdnmedia/transcripts?…&kid=…`, ~246 KB, bytes opacos (não UTF-8, gzip, zlib nem brotli) |
+| Alcance da agenda | eventos em cada um dos 11 meses anteriores |
+
+### Lacunas
+
+- Leitura completa da transcrição (rolar a lista virtualizada) ainda não feita;
+  é o próximo passo do `meeting fetch`.
+- Uma reunião e um locatário; reuniões sem gravação, recorrentes ou de outro
+  organizador não foram vistas.

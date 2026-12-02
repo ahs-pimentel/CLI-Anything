@@ -1,0 +1,12 @@
+# Private CLI state must never be committed, even if CLI_ANYTHING_TEAMS_HOME
+# points inside this folder: Chrome profile (cookies), probe reports,
+# imported transcripts, session and auth records.
+.cli-anything-teams/
+chrome-profile/
+probe/
+transcripts/
+session.json
+auth.json
+# Local environments
+.venv/
+venv/

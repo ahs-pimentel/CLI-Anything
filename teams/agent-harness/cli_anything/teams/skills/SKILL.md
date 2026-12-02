@@ -1,6 +1,6 @@
 ---
 name: "cli-anything-teams"
-description: "Import Microsoft Teams meeting transcripts downloaded as .vtt or .docx, normalize them into speaker blocks with times, speakers and talk time, export Markdown/text/JSON ready for an agent to draft meeting minutes, and list or search (accent-insensitive) across all imported meetings. Offline; no Graph API or login."
+description: "Import Microsoft Teams meeting transcripts downloaded as .vtt or .docx, normalize them into speaker blocks with times, speakers and talk time, export Markdown/text/JSON ready for an agent to draft meeting minutes, and list or search (accent-insensitive) across all imported meetings. Offline for files, no Graph API; stage 2 (reconnaissance) adds a Teams web login in a dedicated Chrome profile and a read-only page probe."
 ---
 
 # cli-anything-teams
@@ -55,6 +55,27 @@ Markdown output: a metadata header (origin, language, transcribed span,
 duration, participants with utterance count and talk time, notes) followed by
 one line per speech block: `[HH:MM:SS] Name: text`. `--no-timestamps` drops the
 times. Times are relative to the meeting start.
+
+## Stage 2 (reconnaissance): Teams web session
+
+Not for fetching transcripts yet: **`meeting fetch` does not exist**. Needs
+`pip install "cli-anything-teams[browser]"` (Playwright + installed Chrome).
+
+| Command | Purpose |
+|---|---|
+| `auth login [--timeout S]` | Owner signs in (password/MFA typed by the owner in the Chrome window; never by the agent) |
+| `auth status [--check] [--debug]` | `no_profile`/`unknown`/`signed_in`/`signed_out`/`indeterminate`; no cookies or tokens; `--debug` writes masked signals |
+| `auth logout [--delete]` | Remove the dedicated Chrome profile (Trash by default) |
+| `meeting probe <link> [-o file] [--wait S] [--headless]` | Read-only structural report of a recap/recording page in `$CLI_ANYTHING_TEAMS_HOME/probe/` |
+| `meeting probe --calendar "<title>" [--months-back N]` | Same, finding the meeting in the Teams calendar by title (title kept in memory only) |
+
+The probe never joins meetings (guarded controls, camera/microphone denied);
+`/meet/<id>?p=…` join links stop at the launcher. Treat join links as
+credentials: do not log or store them.
+
+Agents: never type credentials, never run `auth login` on the user's behalf
+without asking, and treat the probe report as structure only (it holds no
+meeting content by design).
 
 ## Searching past meetings
 

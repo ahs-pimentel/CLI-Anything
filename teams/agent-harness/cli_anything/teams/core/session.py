@@ -14,11 +14,30 @@ import re
 import unicodedata
 from typing import Any, Optional
 
+from cli_anything.teams.core import secure_fs
+
 
 def state_dir() -> str:
     """Return the state directory (not created)."""
     env = os.environ.get("CLI_ANYTHING_TEAMS_HOME", "").strip()
     return os.path.abspath(env) if env else os.path.join(os.path.expanduser("~"), ".cli-anything-teams")
+
+
+_secured: set[str] = set()
+
+
+def secure_state_dir(create: bool = False) -> str:
+    """Tighten permissions of the state folder (700/600), once per process.
+
+    With ``create`` the folder is created (700) when missing.
+    """
+    root = state_dir()
+    if create:
+        secure_fs.ensure_private_dir(root)
+    if os.path.isdir(root) and root not in _secured:
+        secure_fs.tighten_tree(root)
+        _secured.add(root)
+    return root
 
 
 def session_path() -> str:
@@ -36,11 +55,12 @@ def default_output_path(source_path: str) -> str:
 
 def _locked_save_json(path: str, data: Any, **dump_kwargs: Any) -> None:
     """Write JSON with an exclusive lock (pattern from cli-anything-plugin/guides/session-locking.md)."""
+    secure_state_dir(create=True)
+    secure_fs.private_parent(path, state_dir())
     try:
         f = open(path, "r+", encoding="utf-8")
     except FileNotFoundError:
-        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        f = open(path, "w", encoding="utf-8")
+        f = secure_fs.open_private(path, "w")
     with f:
         locked = False
         try:
