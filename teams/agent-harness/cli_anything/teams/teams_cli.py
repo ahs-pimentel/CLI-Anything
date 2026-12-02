@@ -7,6 +7,9 @@ meeting minutes. No network, authentication or browser access.
 
 Usage:
     cli-anything-teams transcript import reuniao.vtt
+    cli-anything-teams transcript import ~/Downloads/transcricoes/
+    cli-anything-teams transcript list --client acme
+    cli-anything-teams transcript search "homologação" --context 1
     cli-anything-teams transcript info
     cli-anything-teams transcript speakers
     cli-anything-teams transcript export --format md -o ata-insumo.md
@@ -18,6 +21,7 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import shlex
 import sys
 from typing import Any, Optional
@@ -26,6 +30,7 @@ import click
 
 from cli_anything.teams import __version__
 from cli_anything.teams.core import export as export_mod
+from cli_anything.teams.core import library, meeting_meta, textsearch
 from cli_anything.teams.core import session as session_mod
 from cli_anything.teams.core import transcript as tr_mod
 from cli_anything.teams.core.model import TranscriptError
@@ -84,13 +89,20 @@ def handle_error(func):
 
 
 def _resolve_source(source: Optional[str]) -> str:
-    """Argument -> global --transcript -> current transcript from the session."""
+    """Argument -> global --transcript -> current transcript from the session.
+
+    A value that is not an existing path may be a library id (see ``transcript list``).
+    """
     path = source or _transcript_opt or session_mod.get_current()
     if not path:
         raise TranscriptError(
             "nenhuma transcrição informada: passe um arquivo (.vtt, .docx ou .json normalizado), "
             "use --transcript, ou rode 'transcript import <arquivo>' antes"
         )
+    if not os.path.exists(path):
+        by_id = library.resolve_id(path)
+        if by_id:
+            return by_id
     return path
 
 
@@ -125,25 +137,96 @@ _max_gap_option = click.option(
 )
 
 
+def _parse_date_opt(value: Optional[str]):
+    return meeting_meta.parse_date_arg(value) if value else None
+
+
 @transcript.command("import")
-@click.argument("file", type=click.Path(dir_okay=False))
+@click.argument("files", nargs=-1, required=True, type=click.Path())
 @click.option("-o", "--output", "out", default=None,
-              help="Onde gravar o JSON normalizado. '-' imprime o JSON completo e não grava. "
-                   "Padrão: $CLI_ANYTHING_TEAMS_HOME/transcripts/<nome>.json")
+              help="Onde gravar o JSON normalizado (só com um arquivo). '-' imprime o JSON "
+                   "completo e não grava. Padrão: $CLI_ANYTHING_TEAMS_HOME/transcripts/<nome>.json")
 @_max_gap_option
+@click.option("--date", "date_text", default=None, metavar="AAAA-MM-DD",
+              help="Data da reunião. Sem ela, usa a data do cabeçalho do .docx ou estima pela "
+                   "data de modificação do arquivo (marcada como estimada).")
+@click.option("-r", "--recursive", is_flag=True, help="Em pastas, incluir subpastas.")
+@click.option("--force", is_flag=True, help="Regravar mesmo quando nada mudou.")
 @click.option("--no-current", is_flag=True, help="Não marcar como transcrição atual.")
 @handle_error
-def transcript_import(file, out, max_gap, no_current):
-    """Lê um .vtt ou .docx exportado do Teams e grava a transcrição normalizada."""
-    doc = tr_mod.import_file(file, max_gap=DEFAULT_MAX_GAP if max_gap is None else max_gap)
-    if out == "-":
+def transcript_import(files, out, max_gap, date_text, recursive, force, no_current):
+    """Importa .vtt/.docx do Teams: um arquivo, vários, ou pastas inteiras.
+
+    Reimportar o mesmo arquivo não duplica: a saída diz se foi importado,
+    atualizado ou mantido. Só a importação de um único arquivo muda a
+    transcrição atual.
+    """
+    meeting_date = _parse_date_opt(date_text)
+    single = len(files) == 1 and not os.path.isdir(files[0])
+    if not single and out:
+        raise TranscriptError("-o/--output só vale para um único arquivo")
+    if single and out == "-":
+        doc = tr_mod.import_file(files[0], max_gap=DEFAULT_MAX_GAP if max_gap is None else max_gap,
+                                 meeting_date=meeting_date)
         click.echo(json.dumps(doc, indent=2, ensure_ascii=False))
         return
-    path = tr_mod.save_document(doc, out or session_mod.default_output_path(file))
-    if not no_current:
-        session_mod.set_current(path)
-    summary = {"output": path, "current": not no_current, **tr_mod.info(doc)}
-    output(summary, f"Transcrição importada: {path}")
+    if single:
+        res = library.import_into_library(files[0], max_gap=max_gap, meeting_date=meeting_date,
+                                          force=force, output=out)
+        if not no_current:
+            session_mod.set_current(res["path"])
+        summary = {"output": res["path"], "current": not no_current, "status": res["status"],
+                   "status_label": library.STATUS_LABELS[res["status"]], "reason": res["reason"],
+                   "id": library.entry_id(res["path"]), **tr_mod.info(res["doc"])}
+        if _json_output:
+            output(summary)
+            return
+        verb = {"imported": "Transcrição importada", "updated": "Transcrição atualizada",
+                "kept": "Transcrição mantida (sem mudança)"}[res["status"]]
+        click.echo(f"{verb}: {res['path']}")
+        if res["reason"]:
+            click.echo(f"Motivo: {res['reason']}")
+        click.echo(f"Data: {_date_text(summary['date'])}")
+        return
+
+    paths, errors = library.collect_sources(files, recursive=recursive)
+    results = [{"file": e["file"], "status": "failed", "error": e["error"]} for e in errors]
+    for path in paths:
+        try:
+            res = library.import_into_library(path, max_gap=max_gap, meeting_date=meeting_date,
+                                              force=force)
+        except (TranscriptError, OSError) as exc:
+            results.append({"file": path, "status": "failed", "error": str(exc)})
+            continue
+        doc = res["doc"]
+        results.append({
+            "file": path, "status": res["status"], "reason": res["reason"],
+            "output": res["path"], "id": library.entry_id(res["path"]),
+            "title": doc.get("meeting", {}).get("title"),
+            "date": doc.get("meeting", {}).get("date"),
+            "utterance_count": len(doc["blocks"]),
+            "warnings": len(doc.get("warnings", [])),
+            "layout": doc["source"].get("layout"),
+        })
+    counts = {k: sum(1 for r in results if r["status"] == k) for k in library.STATUS_LABELS}
+    failed = counts["failed"]
+    if _json_output:
+        click.echo(json.dumps({"results": results, "summary": counts, "current_changed": False},
+                              indent=2, ensure_ascii=False, default=str))
+    else:
+        rows = []
+        for r in results:
+            note = r.get("reason") or r.get("error") or ""
+            if r.get("warnings"):
+                note = "; ".join(x for x in (note, f"{r['warnings']} aviso(s): confira com 'transcript info'") if x)
+            rows.append([library.STATUS_LABELS[r["status"]], os.path.basename(r["file"]) or r["file"],
+                         r.get("id") or "", note])
+        _print_table(["Status", "Arquivo", "ID", "Observação"], rows, max_widths=[10, 60, 50, 70])
+        click.echo(f"\n{counts['imported']} importado(s), {counts['updated']} atualizado(s), "
+                   f"{counts['kept']} mantido(s), {failed} com erro. "
+                   f"A transcrição atual não foi alterada.")
+    if failed and not _repl_mode:
+        sys.exit(1)
 
 
 @transcript.command("export")
@@ -203,6 +286,10 @@ def transcript_info(source, max_gap):
         return
     lang = data["language"] or {}
     click.echo(f"Título:        {data['title']}")
+    cat = data.get("catalog") or {}
+    if cat.get("client"):
+        click.echo(f"Cliente:       {cat['client']} | Projeto: {cat['project']} | Assunto: {cat['subject']}")
+    click.echo(f"Data:          {_date_text(data.get('date'))}")
     click.echo(f"Origem:        {data['source'].get('format')} ({data['source'].get('layout')}) "
                f"{data['source'].get('file_name', '')}")
     click.echo(f"Trecho:        {format_hms(data['start'])} a {format_hms(data['end'])} "
@@ -213,6 +300,222 @@ def transcript_info(source, max_gap):
     click.echo(f"Idioma:        {lang.get('code') or 'não detectado'}")
     for w in data["warnings"]:
         click.echo(f"Aviso:         {w}")
+
+
+_filter_options = [
+    click.option("--meeting", "--title", "meeting", default=None,
+                 help="Texto no nome da reunião (título, arquivo, cliente, projeto ou assunto)."),
+    click.option("--client", default=None, help="Cliente (do nome '[Cliente] - Projeto - Assunto')."),
+    click.option("--project", default=None, help="Projeto (do nome '[Cliente] - Projeto - Assunto')."),
+    click.option("--speaker", "speakers", multiple=True,
+                 help="Falante (parte do nome; repetível, vale qualquer um)."),
+    click.option("--since", default=None, metavar="AAAA-MM-DD", help="Reuniões a partir desta data."),
+    click.option("--until", default=None, metavar="AAAA-MM-DD", help="Reuniões até esta data (inclusive)."),
+]
+
+
+def _filter_opts(func):
+    for opt in reversed(_filter_options):
+        func = opt(func)
+    return func
+
+
+def _make_filters(meeting, client, project, speakers, since, until) -> "library.Filters":
+    f = library.Filters(meeting=meeting, client=client, project=project,
+                        speakers=tuple(speakers), since=_parse_date_opt(since),
+                        until=_parse_date_opt(until))
+    if f.since and f.until and f.since > f.until:
+        raise TranscriptError("--since é posterior a --until")
+    return f
+
+
+def _date_text(meeting_date: Optional[dict]) -> str:
+    if not meeting_date or not meeting_date.get("value"):
+        return "desconhecida"
+    label = meeting_meta.DATE_SOURCE_LABELS.get(meeting_date.get("source"), "")
+    return f"{meeting_date['value']} ({label})"
+
+
+def _truncate(text: str, width: int) -> str:
+    """Cut ``text`` to ``width`` terminal columns (combining accents take none)."""
+    text = text or ""
+    if textsearch.display_width(text) <= width:
+        return text
+    out, used = [], 0
+    for ch in text:
+        w = textsearch.display_width(ch)
+        if used + w > width - 1:
+            break
+        out.append(ch)
+        used += w
+    return "".join(out) + "…"
+
+
+def _pad(text: str, width: int, right: bool = False) -> str:
+    gap = " " * max(0, width - textsearch.display_width(text))
+    return gap + text if right else text + gap
+
+
+def _print_table(headers: list[str], rows: list[list[str]], max_widths: Optional[list[int]] = None,
+                 right: tuple[int, ...] = ()) -> None:
+    max_widths = max_widths or [80] * len(headers)
+    rows = [[_truncate(str(c), w) for c, w in zip(r, max_widths)] for r in rows]
+    widths = [max([textsearch.display_width(h)] + [textsearch.display_width(r[i]) for r in rows])
+              for i, h in enumerate(headers)]
+
+    def fmt(cells):
+        out = []
+        for i, c in enumerate(cells):
+            out.append(_pad(c, widths[i], right=i in right))
+        return "  ".join(out).rstrip()
+
+    click.echo(fmt(headers))
+    click.echo("  ".join("-" * w for w in widths))
+    for r in rows:
+        click.echo(fmt(r))
+
+
+def _report_skipped(skipped: list[dict]) -> None:
+    for sk in skipped:
+        click.echo(f"Aviso: ignorado {sk['path']}: {sk['reason']}", err=True)
+
+
+def _date_footnotes(entries: list[dict], excluded_without_date: int) -> None:
+    if any((e.get("date") or {}).get("estimated") for e in entries):
+        click.echo("~ data estimada pela data de modificação do arquivo de origem "
+                   "(em geral, o dia do download). Informe a data real com 'transcript import --date'.")
+    if excluded_without_date:
+        click.echo(f"{excluded_without_date} transcrição(ões) sem data ficaram de fora do filtro de datas.")
+
+
+@transcript.command("list")
+@_filter_opts
+@click.option("-l", "--long", "long_", is_flag=True, help="Mostrar falantes, id e arquivo de cada reunião.")
+@handle_error
+def transcript_list(meeting, client, project, speakers, since, until, long_):
+    """Lista as transcrições importadas: data, reunião, duração, falas e falantes."""
+    f = _make_filters(meeting, client, project, speakers, since, until)
+    data = library.list_entries(f)
+    if _json_output:
+        output(data)
+        return
+    _report_skipped(data["skipped"])
+    entries = data["transcripts"]
+    if not entries:
+        if data["total_in_library"]:
+            click.echo(f"Nenhuma transcrição corresponde aos filtros "
+                       f"({data['total_in_library']} na biblioteca).")
+        else:
+            click.echo(f"Nenhuma transcrição importada em {data['library']}. "
+                       f"Use 'transcript import <arquivo ou pasta>'.")
+        _date_footnotes(entries, data["excluded_without_date"])
+        return
+    rows = []
+    for e in entries:
+        rows.append([
+            meeting_meta.date_label(e["date"]), e["client"] or "—", e["project"] or "—",
+            e["subject"] or e["title"] or "", format_hms(round(e["duration_seconds"])),
+            str(e["utterance_count"]), str(e["speaker_count"]),
+        ])
+    if not long_:
+        _print_table(["Data", "Cliente", "Projeto", "Assunto / título", "Duração", "Falas", "Falantes"],
+                     rows, max_widths=[11, 18, 28, 48, 8, 6, 8], right=(4, 5, 6))
+    else:
+        for e, r in zip(entries, rows):
+            click.echo(f"{r[0]}  {e['title']}")
+            click.echo(f"    id: {e['id']}")
+            if e["client"]:
+                click.echo(f"    cliente: {e['client']} | projeto: {e['project']} | assunto: {e['subject']}")
+            click.echo(f"    data: {_date_text(e['date'])}")
+            click.echo(f"    duração: {r[4]} | falas: {r[5]} | trechos: {e['segment_count']}")
+            click.echo(f"    falantes ({e['speaker_count']}): {', '.join(e['speakers'])}")
+            click.echo(f"    origem: {e['source_file']}")
+    click.echo(f"\n{data['count']} de {data['total_in_library']} transcrição(ões).")
+    _date_footnotes(entries, data["excluded_without_date"])
+
+
+def _snippet(text: str, start: int, end: int, width: int) -> str:
+    """Window of ``text`` around ``[start, end)`` with the match highlighted."""
+    before = max(0, start - width)
+    after = min(len(text), end + width)
+    if before > 0:
+        sp = text.rfind(" ", before, start)
+        before = sp + 1 if sp != -1 else before
+    if after < len(text):
+        sp = text.find(" ", end, after)
+        after = sp if sp != -1 else after
+    head = ("…" if before > 0 else "") + text[before:start]
+    tail = text[end:after] + ("…" if after < len(text) else "")
+    return head + click.style(text[start:end], bold=True, underline=True) + tail
+
+
+def _speech(view: dict) -> str:
+    return view.get("display_name") or UNKNOWN_SPEAKER_LABEL
+
+
+@transcript.command("search")
+@click.argument("query")
+@_filter_opts
+@click.option("-e", "--regex", is_flag=True, help="Tratar o texto como expressão regular.")
+@click.option("-C", "--context", default=0, type=int, show_default=True,
+              help="Falas de contexto antes e depois de cada resultado.")
+@click.option("--limit", default=100, type=int, show_default=True,
+              help="Máximo de resultados mostrados (0 = sem limite).")
+@click.option("--full", is_flag=True, help="Mostrar a fala inteira em vez de um trecho.")
+@handle_error
+def transcript_search(query, meeting, client, project, speakers, since, until,
+                      regex, context, limit, full):
+    """Busca um texto nas falas de todas as transcrições importadas.
+
+    Sem diferenciar maiúsculas, minúsculas e acentos ("homologacao" acha
+    "Homologação"). --speaker filtra quem disse a fala encontrada.
+    """
+    f = _make_filters(meeting, client, project, speakers, since, until)
+    data = library.search(query, f, regex=regex, context=context,
+                          limit=None if limit == 0 else limit)
+    if _json_output:
+        output(data)
+        return
+    _report_skipped(data["skipped"])
+    if not data["total_hits"]:
+        click.echo(f"Nenhum resultado para {query!r} em {data['searched_transcripts']} transcrição(ões).")
+        _date_footnotes([], data["excluded_without_date"])
+        return
+    click.echo(f"{data['total_hits']} fala(s) com {query!r} ({data['total_occurrences']} ocorrência(s)) "
+               f"em {len(data['results'])} reunião(ões); {data['searched_transcripts']} transcrição(ões) "
+               f"pesquisada(s).")
+    for m in data["results"]:
+        e = m["meeting"]
+        name = (f"[{e['client']}] {e['project']} — {e['subject']}" if e["client"] else e["title"])
+        click.echo("")
+        click.echo(click.style(name, bold=True)
+                   + f"  ·  {meeting_meta.date_label(e['date'])}  ·  id: {e['id']}")
+        for hit in m["hits"]:
+            for b in hit.get("context_before", []):
+                click.echo(f"    {format_hms(b['start'])}  {_speech(b)}: "
+                           f"{b['text'] if full else _truncate(b['text'], 160)}")
+            first = hit["matches"][0]
+            text = hit["text"]
+            if full:
+                shown = text
+                for mt in reversed(hit["matches"]):
+                    shown = (shown[:mt["start"]] + click.style(shown[mt["start"]:mt["end"]], bold=True,
+                             underline=True) + shown[mt["end"]:])
+            else:
+                shown = _snippet(text, first["start"], first["end"], 90)
+            more = f" (+{len(hit['matches']) - 1} na mesma fala)" if len(hit["matches"]) > 1 else ""
+            click.echo(f"  ▸ {format_hms(hit['time'])}  {_speech(hit)}: {shown}{more}")
+            for b in hit.get("context_after", []):
+                click.echo(f"    {format_hms(b['start'])}  {_speech(b)}: "
+                           f"{b['text'] if full else _truncate(b['text'], 160)}")
+            if context:
+                click.echo("    ·")
+    if data["truncated"]:
+        click.echo(f"\nMostrando {data['returned_hits']} de {data['total_hits']} resultados; "
+                   f"use --limit para ver mais ou filtros para refinar.")
+    estimated = [m["meeting"] for m in data["results"]]
+    click.echo("")
+    _date_footnotes(estimated, data["excluded_without_date"])
 
 
 @transcript.command("current")
@@ -236,7 +539,9 @@ def repl():
     skin.print_banner()
     pt_session = skin.create_prompt_session()
     commands = {
-        "transcript import <arquivo>": "Importar .vtt/.docx do Teams",
+        "transcript import <arquivo|pasta>...": "Importar .vtt/.docx do Teams (um, vários ou pasta)",
+        "transcript list [--client X] [--since D]": "Reuniões importadas",
+        "transcript search <texto> [-C N]": "Buscar texto em todas as reuniões",
         "transcript export [-f md|txt|json]": "Exportar para o agente redigir a ata",
         "transcript speakers": "Quem falou, falas e tempo de fala",
         "transcript info": "Resumo da transcrição",

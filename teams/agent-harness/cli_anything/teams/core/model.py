@@ -13,7 +13,10 @@ from dataclasses import dataclass, field, asdict
 from typing import Any, Optional
 
 SCHEMA = "cli-anything-teams/transcript"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# Versions this code reads. v1 lacks meeting.date / meeting.catalog / source.mtime;
+# they are derived in memory by meeting_meta.upgrade_document.
+SUPPORTED_SCHEMA_VERSIONS = (1, 2)
 
 # source.kind values. Only "file" is implemented in stage 1.
 SOURCE_KINDS = ("file", "browser-session", "local-audio")

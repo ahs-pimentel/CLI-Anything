@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import unicodedata
 from typing import Any, Optional
 
 
@@ -26,7 +27,9 @@ def session_path() -> str:
 
 def default_output_path(source_path: str) -> str:
     """Default location of the normalized JSON for a raw file."""
-    stem = os.path.splitext(os.path.basename(source_path))[0]
+    # NFC first: macOS gives decomposed (NFD) names, whose combining accents are
+    # not \w and would split words ("Previsa_o"). Ids keep composed accents.
+    stem = unicodedata.normalize("NFC", os.path.splitext(os.path.basename(source_path))[0])
     safe = re.sub(r"[^\w.-]+", "_", stem, flags=re.UNICODE).strip("_") or "transcricao"
     return os.path.join(state_dir(), "transcripts", f"{safe}.json")
 

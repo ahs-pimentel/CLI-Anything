@@ -43,7 +43,9 @@ def _resolve_cli(name):
     return [sys.executable, "-m", module]
 
 
-class TestCLISubprocess:
+class _CLIHarness:
+    """Isolated HOME/state and helpers to run the installed command."""
+
     CLI_BASE = _resolve_cli("cli-anything-teams")
 
     @pytest.fixture(autouse=True)
@@ -65,6 +67,8 @@ class TestCLISubprocess:
         result = self._run(["--json"] + args)
         return json.loads(result.stdout)
 
+
+class TestCLISubprocess(_CLIHarness):
     # ── help ──
     def test_help(self):
         assert "transcript" in self._run(["--help"]).stdout
@@ -202,6 +206,189 @@ class TestCLISubprocess:
         r = self._run([], stdin=f"help\ntranscript info {VTT}\nquit\n")
         assert r.returncode == 0
         assert "transcript import" in r.stdout
+
+
+# ── Library: batch import, list, search ──────────────────────────
+from datetime import datetime  # noqa: E402
+
+from cli_anything.teams.tests.fixtures.build_fixtures import (  # noqa: E402
+    LIBRARY_MEETINGS, build_simple_vtt, write_library_fixtures,
+)
+
+KICKOFF = "[Acme_RJ] - Portal do Aluno - Kickoff.vtt"
+REVISAO = "[ACME_RJ]- Portal do Aluno - Revisão de requisitos.vtt"
+FROTA = "[Lumen] - App de Frota - Homologação final .vtt"
+SOLTA = "reuniao_solta.vtt"
+MTIMES = {KICKOFF: "2026-03-02T10:00:00", REVISAO: "2026-03-16T15:30:00",
+          FROTA: "2026-04-01T09:00:00", SOLTA: "2026-02-20T08:00:00"}
+
+
+class TestLibraryCLI(_CLIHarness):
+
+    @pytest.fixture(autouse=True)
+    def _raw(self, _env):
+        self.downloads = str(self.tmp / "downloads")
+        self.raw = write_library_fixtures(self.downloads)
+        for name, iso in MTIMES.items():
+            ts = datetime.fromisoformat(iso).timestamp()
+            os.utime(self.raw[name], (ts, ts))
+
+    def _import_all(self):
+        return self._json(["transcript", "import", self.downloads])
+
+    # ── batch import ──
+    def test_import_folder_and_reimport(self):
+        data = self._import_all()
+        assert data["summary"] == {"imported": 4, "updated": 0, "kept": 0, "failed": 0}
+        assert data["current_changed"] is False
+        assert all(r["date"]["estimated"] for r in data["results"])
+        again = self._json(["transcript", "import", self.downloads])
+        assert again["summary"]["kept"] == 4
+        assert len(os.listdir(os.path.join(self.env["CLI_ANYTHING_TEAMS_HOME"], "transcripts"))) == 4
+        cur = self._json(["transcript", "current"])
+        assert cur["current_transcript"] is None
+        human = self._run(["transcript", "import", self.downloads]).stdout
+        assert "mantido" in human and "0 importado(s), 0 atualizado(s), 4 mantido(s), 0 com erro" in human
+
+    def test_import_several_files_with_one_bad(self):
+        bad = self.tmp / "ruim.vtt"
+        bad.write_bytes(b"")
+        r = self._run(["--json", "transcript", "import", self.raw[KICKOFF], str(bad), self.raw[FROTA]],
+                      check=False)
+        assert r.returncode == 1
+        data = json.loads(r.stdout)
+        assert data["summary"]["imported"] == 2 and data["summary"]["failed"] == 1
+        assert "vazio" in next(x for x in data["results"] if x["status"] == "failed")["error"]
+
+    def test_import_single_status_and_date(self):
+        first = self._json(["transcript", "import", self.raw[KICKOFF]])
+        assert first["status"] == "imported" and first["current"] is True
+        assert first["date"]["value"] == "2026-03-02" and first["date"]["estimated"] is True
+        assert first["catalog"]["client"] == "Acme_RJ"
+        kept = self._run(["transcript", "import", self.raw[KICKOFF]]).stdout
+        assert "mantida (sem mudança)" in kept and "estimada" in kept
+        upd = self._json(["transcript", "import", self.raw[KICKOFF], "--date", "2026-02-27"])
+        assert upd["status"] == "updated"
+        assert upd["date"] == {"value": "2026-02-27", "datetime": None, "source": "manual",
+                               "estimated": False}
+        r = self._run(["--json", "transcript", "import", self.raw[KICKOFF], "--date", "27/02/2026"],
+                      check=False)
+        assert r.returncode == 1 and "AAAA-MM-DD" in json.loads(r.stdout)["error"]
+
+    def test_output_option_rejected_in_batch(self):
+        r = self._run(["transcript", "import", self.downloads, "-o", str(self.tmp / "x.json")], check=False)
+        assert r.returncode == 1 and "único arquivo" in r.stderr
+
+    # ── list ──
+    def test_list_json_and_filters(self):
+        self._import_all()
+        data = self._json(["transcript", "list"])
+        assert data["count"] == 4
+        assert [e["date"]["value"] for e in data["transcripts"]][0] == "2026-04-01"
+        assert self._json(["transcript", "list", "--client", "acme rj"])["count"] == 2
+        assert self._json(["transcript", "list", "--project", "frota"])["count"] == 1
+        assert self._json(["transcript", "list", "--meeting", "revisao"])["count"] == 1
+        assert self._json(["transcript", "list", "--speaker", "otavio"])["count"] == 1
+        assert self._json(["transcript", "list", "--since", "2026-03-01", "--until", "2026-03-31"])["count"] == 2
+        r = self._run(["--json", "transcript", "list", "--since", "2026-04-01", "--until", "2026-03-01"],
+                      check=False)
+        assert r.returncode == 1
+
+    def test_list_human_table(self):
+        self._import_all()
+        out = self._run(["transcript", "list"]).stdout
+        lines = out.splitlines()
+        assert lines[0].split() == ["Data", "Cliente", "Projeto", "Assunto", "/", "título",
+                                    "Duração", "Falas", "Falantes"]
+        assert lines[2].startswith("~2026-04-01  Lumen")
+        assert "~ data estimada" in out and "4 de 4 transcrição(ões)." in out
+        long_out = self._run(["transcript", "list", "-l", "--client", "lumen"]).stdout
+        assert "falantes (2): Otávio Lins, Helena Prado" in long_out
+        assert "id: Lumen_-_App_de_Frota_-_Homologação_final" in long_out
+
+    def test_list_empty(self):
+        out = self._run(["transcript", "list"]).stdout
+        assert "Nenhuma transcrição importada" in out
+
+    def test_export_by_id(self):
+        self._import_all()
+        entry = self._json(["transcript", "list", "--client", "lumen"])["transcripts"][0]
+        md = self._run(["transcript", "export", entry["id"], "-f", "md"]).stdout
+        assert "Otávio Lins: Começamos a homologação final" in md
+
+    # ── search ──
+    def test_search_json(self):
+        self._import_all()
+        data = self._json(["transcript", "search", "homologacao"])
+        assert data["total_hits"] == 4 and data["meeting_count"] == 3
+        hit = data["results"][0]["hits"][0]
+        assert {"time", "display_name", "text", "matches"} <= set(hit)
+        assert data["results"][0]["meeting"]["client"] == "Lumen"
+        assert self._json(["transcript", "search", "HOMOLOGAÇÃO", "--client", "acme"])["total_hits"] == 2
+        assert self._json(["transcript", "search", r"homolog\w+ final", "--regex"])["total_hits"] == 1
+        data = self._json(["transcript", "search", "ambiente de testes", "--context", "1"])
+        hit = data["results"][0]["hits"][0]
+        assert len(hit["context_before"]) == 1 and len(hit["context_after"]) == 1
+        assert self._json(["transcript", "search", "homologação", "--limit", "1"])["truncated"] is True
+
+    def test_search_human(self):
+        self._import_all()
+        out = self._run(["transcript", "search", "ambiente de testes", "-C", "1"]).stdout
+        assert "1 fala(s) com 'ambiente de testes'" in out
+        assert "[Acme_RJ] Portal do Aluno — Kickoff  ·  ~2026-03-02" in out
+        assert "▸ 00:01:20  Caio Nunes: Preciso do ambiente de testes antes disso." in out
+        assert "00:01:00  Rita Moreira:" in out and "00:01:25  Helena Prado:" in out
+        none = self._run(["transcript", "search", "inexistente"])
+        assert none.returncode == 0 and "Nenhum resultado" in none.stdout
+        bad = self._run(["transcript", "search", "(x", "--regex"], check=False)
+        assert bad.returncode == 1 and "expressão regular inválida" in bad.stderr
+
+    def test_v1_transcript_listed_and_searched(self):
+        doc = json.loads(self._run(["transcript", "import", self.raw[FROTA], "-o", "-"]).stdout)
+        doc["schema_version"] = 1
+        for key in ("date", "catalog"):
+            doc["meeting"].pop(key)
+        doc["source"].pop("mtime")
+        lib_dir = os.path.join(self.env["CLI_ANYTHING_TEAMS_HOME"], "transcripts")
+        os.makedirs(lib_dir)
+        with open(os.path.join(lib_dir, "antiga_v1.json"), "w", encoding="utf-8") as f:
+            json.dump(doc, f, ensure_ascii=False)
+        entry = self._json(["transcript", "list"])["transcripts"][0]
+        assert entry["stored_schema_version"] == 1 and entry["client"] == "Lumen"
+        assert entry["date"]["value"] == "2026-04-01" and entry["date"]["estimated"]
+        assert self._json(["transcript", "search", "homologação"])["total_hits"] == 2
+        upd = self._json(["transcript", "import", self.raw[FROTA]])
+        assert upd["status"] == "updated" and "v2" in upd["reason"]
+
+    def test_nfd_and_nfc_names_align_and_share_id(self):
+        import unicodedata
+        name = "[Ótica_SP] - Previsão de Orçamentos - Alinhamento.vtt"
+        nfd_dir = self.tmp / "nfd"
+        nfd_dir.mkdir()
+        nfd_path = nfd_dir / unicodedata.normalize("NFD", name)
+        nfd_path.write_text(build_simple_vtt(LIBRARY_MEETINGS[SOLTA][:1]), encoding="utf-8", newline="")
+        first = self._json(["transcript", "import", str(nfd_path)])
+        assert first["id"] == "Ótica_SP_-_Previsão_de_Orçamentos_-_Alinhamento"
+        nfc_path = str(nfd_dir / unicodedata.normalize("NFC", name))
+        again = self._json(["transcript", "import", nfc_path])
+        assert again["status"] == "kept" and again["id"] == first["id"]
+        self._import_all()
+        out = self._run(["transcript", "list"]).stdout.splitlines()
+        header = out[0]
+        col = header.index("Duração")
+        rows = [ln for ln in out[2:] if ln.startswith("~2")]
+        assert len(rows) == 5
+        for ln in rows:
+            visible = unicodedata.normalize("NFC", ln)
+            assert visible[col:col + 8].strip().count(":") == 2, ln
+        md = self._run(["transcript", "export", unicodedata.normalize("NFD", first["id"]), "-f", "txt"])
+        assert md.returncode == 0
+
+    def test_repl_list_and_search(self):
+        self._import_all()
+        r = self._run([], stdin="transcript list --client lumen\ntranscript search frota\nquit\n")
+        assert r.returncode == 0
+        assert "Lumen" in r.stdout and "fala(s) com 'frota'" in r.stdout
 
 
 # ── Optional: real Teams export (content never printed) ──────────

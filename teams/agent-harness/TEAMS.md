@@ -33,6 +33,9 @@ cli_anything/teams/
 │   ├── docx_parser.py    .docx (classic + modern layouts) -> segments
 │   ├── normalizer.py     sort, group into blocks, speakers, stats, language
 │   ├── transcript.py     import/load/save/validate, info, speakers
+│   ├── meeting_meta.py   meeting date, [Client] - Project - Subject catalog, v1 upgrade
+│   ├── textsearch.py     case/accent folding with position map, query compile
+│   ├── library.py        library folder: idempotent import, list, filters, search
 │   ├── export.py         md / txt / json renderers (EXPORT_FORMATS, render)
 │   └── session.py        state dir + current transcript (locked JSON save)
 └── utils/repl_skin.py    copied from cli-anything-plugin
@@ -49,6 +52,9 @@ A new source only needs a parser that returns `ParseResult(segments=[...])`.
 | Read who spoke | `transcript speakers` |
 | Meeting summary | `transcript info` |
 | Hand to the minutes agent | `transcript export -f md` |
+| Download several meetings | `transcript import <folder or files...>` |
+| Browse past meetings | `transcript list [--client --project --meeting --speaker --since --until]` |
+| Find what was said across meetings | `transcript search <text> [--regex] [-C N] [filters]` |
 
 ## Input formats
 
@@ -93,14 +99,20 @@ sources:
 
 Unrecognized documents fail with a clear error instead of producing a guess.
 
-## Normalized JSON (`schema: cli-anything-teams/transcript`, `schema_version: 1`)
+## Normalized JSON (`schema: cli-anything-teams/transcript`, `schema_version: 2`)
 
 ```jsonc
 {
-  "schema": "cli-anything-teams/transcript", "schema_version": 1,
+  "schema": "cli-anything-teams/transcript", "schema_version": 2,
   "source":   {"kind": "file", "format": "vtt", "layout": "teams-vtt",
-               "path": "...", "file_name": "...", "sha256": "...", "size_bytes": 0},
-  "meeting":  {"title": "...", "date_text": "...", "duration_seconds": 750},
+               "path": "...", "file_name": "...", "sha256": "...", "size_bytes": 0,
+               "mtime": "2026-03-02T10:00:00-03:00"},            // v2
+  "meeting":  {"title": "...", "date_text": "...", "duration_seconds": 750,
+               "date": {"value": "2026-03-02", "datetime": "2026-03-02T10:00:00-03:00",
+                        "source": "source_mtime", "estimated": true},   // v2
+               "catalog": {"client": "Acme_RJ", "project": "Portal do Aluno",
+                           "subject": "Kickoff", "client_key": "acme rj",
+                           "from": "file_name"}},                        // v2
   "imported_at": "2026-11-28T12:00:00+00:00",
   "grouping": {"max_gap_seconds": 5.0, "join_same_utterance": true},
   "language": {"code": "pt", "confidence": 0.82, "method": "stopwords", "words": 127},
@@ -120,14 +132,74 @@ Unrecognized documents fail with a clear error instead of producing a guess.
 }
 ```
 
+`first_imported_at` appears when an entry was updated by a later import.
+
 `segments` keeps every source piece so blocks can be regrouped later
 (`--max-gap`) without the original file. Times are float seconds from the
 meeting start. `talk_seconds` is the union of the speaker's intervals (overlaps
 not double-counted).
 
+### Schema versions and compatibility
+
+| Version | Adds | Read by |
+|---|---|---|
+| 1 | first format (stage 1) | this version (upgraded in memory) |
+| 2 | `source.mtime`, `meeting.date`, `meeting.catalog`, optional `first_imported_at` | this version |
+
+Version 2 only adds fields; nothing from v1 changed meaning. `load_document`
+accepts 1 and 2. A v1 file is upgraded **in memory** (`meeting_meta.upgrade_document`,
+marked `migrated_from_schema_version: 1`) and the file on disk is left as is:
+
+- `catalog` is derived from `source.file_name`;
+- `date` comes from the `.docx` header line when present, else from the source
+  file's modification time **only if** `source.path` still exists with the same
+  `sha256`; otherwise it is unknown (`value: null`), never guessed.
+
+Importing the same source again rewrites the entry as v2 (status `atualizado`,
+reason "esquema antigo convertido para v2"). Older CLIs (v1-only) reject v2 files
+with a clear "versão de esquema não suportada" error.
+
+## Library (list / search / batch import)
+
+The library is every `*.json` directly inside `$CLI_ANYTHING_TEAMS_HOME/transcripts`.
+`list` and `search` read it on each call (no index file): about 0.1 s for a few
+real meetings; an index can be added if the library grows into the hundreds.
+
+- **Meeting date.** Teams' `.vtt` has none. Order: `--date` (`manual`) →
+  `.docx` header date (`transcript`; `03/04/2026`-style ambiguous dates are not
+  used) → source file modification time (`source_mtime`, `estimated: true`). The
+  modification time is recorded at import because later copies or moves may
+  change it. Human output prefixes estimated dates with `~` and explains them in a
+  footnote; date filters exclude undated meetings and say how many.
+- **Client / project / subject.** Regex on the file stem:
+  `[Client] - Project - Subject`, flexible spaces around `]` and `-`, hyphen with
+  whitespace on at least one side between project and subject (so `Metro-DF`
+  stays whole); the subject keeps any further ` - `. No match → all `null`.
+  Filters compare a folded key (case, accents, `_`/`-`/spaces ignored) by substring.
+- **Search.** Unit = utterance block. Text is folded (NFKD without combining
+  marks + `casefold`) with a per-character map back to the original, so match
+  spans and the excerpt refer to the original text. The hit time is the start of
+  the cue that contains the match. Literal by default (whitespace runs match any
+  whitespace); `--regex` applies the pattern, with accents removed from it, to the
+  folded text, ignoring case.
+- **Ids and Unicode.** macOS gives file names in decomposed form (NFD). Names
+  are normalized to NFC before building the id, title and catalog, and the id
+  keeps composed accents (`Previsão_de_Orçamentos`), the rule already used for NFC
+  names. Ids typed by the user are looked up in NFC, as typed and in NFD, then by
+  letters and digits only (unique match), so ids created by earlier versions from
+  NFD names (`Previsa_o_de_Orc_amentos`) stay reachable. Table columns use display
+  width (combining marks count zero).
+- **Reimport.** Identity is the source content (`sha256`), then the source path.
+  See README for the `importado`/`atualizado`/`mantido` rules.
+
 ## Known limits
 
-- `.docx` layouts unverified with a real file (see above).
+- `.docx` layouts unverified with a real file (see above). The modern-layout
+  detector is permissive: a generic Word document that happens to contain lines
+  like `Name<TAB>12:30` can be accepted as a transcript (seen once in local
+  validation with a non-Teams `.docx` in a downloads folder). Batch import shows
+  the warning count per file; check `transcript info` for such entries.
+- Meeting dates for `.vtt` are estimates unless given with `--date`.
 - Language detection is a stopword vote among pt/en/es; `null` when unsure.
 - No speaker diarization repair, no text correction, no filtering of
   misrecognized words (left to the minutes agent by design).

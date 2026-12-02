@@ -1518,7 +1518,7 @@
       "name": "teams",
       "display_name": "Microsoft Teams (transcripts)",
       "version": "0.1.0",
-      "description": "Import Microsoft Teams meeting transcripts (.vtt/.docx downloads), normalize speaker blocks, speakers and talk time, and export Markdown/text/JSON for agents drafting meeting minutes",
+      "description": "Import Microsoft Teams meeting transcripts (.vtt/.docx downloads), normalize speaker blocks, speakers and talk time, export Markdown/text/JSON for agents drafting meeting minutes, and list or search across imported meetings",
       "requires": "Transcript file downloaded from Microsoft Teams (.vtt or .docx); no Teams API access needed",
       "homepage": "https://www.microsoft.com/microsoft-teams",
       "source_url": null,

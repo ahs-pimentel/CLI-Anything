@@ -68,6 +68,60 @@ def build_vtt() -> str:
     return "\r\n".join(lines)
 
 
+# ── library fixtures (generated at test time, file names in the
+#    "[Client] - Project - Subject" pattern; everything invented) ──
+RITA = "Rita Moreira - 3301"
+CAIO = "Caio Nunes"
+HELENA = "Helena Prado"
+OTAVIO = "Otávio Lins - 7788"
+
+# file name -> list of (start, end, speaker, text)
+LIBRARY_MEETINGS = {
+    "[Acme_RJ] - Portal do Aluno - Kickoff.vtt": [
+        ("00:01:00.000", "00:01:04.000", RITA, "Bom dia. Hoje combinamos o escopo do portal."),
+        ("00:01:04.500", "00:01:08.000", RITA, "A homologação fica para o fim do mês."),
+        ("00:01:20.000", "00:01:24.000", CAIO, "Preciso do ambiente de testes antes disso."),
+        ("00:01:25.000", "00:01:29.000", HELENA, "Eu cuido do acesso ao ambiente."),
+        ("00:01:40.000", "00:01:44.000", RITA, "Combinado. Próxima reunião na semana que vem."),
+    ],
+    "[ACME_RJ]- Portal do Aluno - Revisão de requisitos.vtt": [
+        ("00:00:05.000", "00:00:09.000", CAIO, "Revisei os requisitos do cadastro de alunos."),
+        ("00:00:20.000", "00:00:25.000", HELENA, "O plano de HOMOLOGACAO precisa citar o cadastro."),
+        ("00:00:26.000", "00:00:30.000", CAIO, "Concordo, e também o fluxo de matrícula."),
+        ("00:00:45.000", "00:00:50.000", RITA, "Vou registrar isso na ata."),
+    ],
+    "[Lumen] - App de Frota - Homologação final .vtt": [
+        ("00:00:10.000", "00:00:15.000", OTAVIO, "Começamos a homologação final do aplicativo de frota."),
+        ("00:00:30.000", "00:00:35.000", HELENA, "A tela de rotas passou; a de abastecimento não."),
+        ("00:00:50.000", "00:00:55.000", OTAVIO, "Então a Homologação fica pendente até sexta."),
+    ],
+    "reuniao_solta.vtt": [
+        ("00:00:01.000", "00:00:04.000", CAIO, "Conversa rápida sem pauta definida."),
+        ("00:00:20.000", "00:00:24.000", RITA, "Sem decisões registradas."),
+    ],
+}
+
+
+def build_simple_vtt(cues, guid: str = GUID) -> str:
+    """Teams-shaped VTT (CRLF, ``<guid>/<n>-0`` ids) from ``(start, end, speaker, text)``."""
+    lines = ["WEBVTT", ""]
+    for n, (start, end, speaker, text) in enumerate(cues, start=1):
+        lines += [f"{guid}/{n}-0", f"{start} --> {end}", f"<v {speaker}>{text}</v>", ""]
+    return "\r\n".join(lines)
+
+
+def write_library_fixtures(directory: str) -> dict[str, str]:
+    """Write :data:`LIBRARY_MEETINGS` into ``directory``; return name -> path."""
+    os.makedirs(directory, exist_ok=True)
+    out = {}
+    for name, cues in LIBRARY_MEETINGS.items():
+        path = os.path.join(directory, name)
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(build_simple_vtt(cues))
+        out[name] = path
+    return out
+
+
 _CONTENT_TYPES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>

@@ -5,10 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import unicodedata
+from datetime import date
 from typing import Any, Optional
 
 from cli_anything.teams.core.docx_parser import parse_docx_file
-from cli_anything.teams.core.model import SCHEMA, SCHEMA_VERSION, ParseResult, TranscriptError
+from cli_anything.teams.core import meeting_meta
+from cli_anything.teams.core.model import (
+    SCHEMA, SCHEMA_VERSION, SUPPORTED_SCHEMA_VERSIONS, ParseResult, TranscriptError,
+)
 from cli_anything.teams.core.normalizer import DEFAULT_MAX_GAP, normalize, regroup
 from cli_anything.teams.core.vtt_parser import parse_vtt_file
 
@@ -39,8 +44,13 @@ def parse_file(path: str) -> ParseResult:
     return parser(path)
 
 
-def import_file(path: str, max_gap: float = DEFAULT_MAX_GAP) -> dict[str, Any]:
-    """Parse a raw Teams file and return the normalized document."""
+def import_file(path: str, max_gap: float = DEFAULT_MAX_GAP,
+                meeting_date: Optional[date] = None) -> dict[str, Any]:
+    """Parse a raw Teams file and return the normalized document.
+
+    ``meeting_date`` (from ``--date``) overrides the date found in the file or
+    estimated from its modification time (see :mod:`meeting_meta`).
+    """
     parsed = parse_file(path)
     source = {
         "kind": "file",
@@ -48,21 +58,24 @@ def import_file(path: str, max_gap: float = DEFAULT_MAX_GAP) -> dict[str, Any]:
         "file_name": os.path.basename(path),
         "sha256": _sha256(path),
         "size_bytes": os.path.getsize(path),
+        "mtime": meeting_meta.file_mtime(path),
     }
     doc = normalize(parsed, source, max_gap=max_gap)
     if not doc["meeting"].get("title"):
-        doc["meeting"]["title"] = os.path.splitext(os.path.basename(path))[0]
+        doc["meeting"]["title"] = unicodedata.normalize(
+            "NFC", os.path.splitext(os.path.basename(path))[0]).strip()
         doc["meeting"]["title_from"] = "file_name"
-    return doc
+    return meeting_meta.enrich(doc, meeting_date)
 
 
 def validate_document(doc: Any, where: str = "") -> dict[str, Any]:
     """Check a loaded JSON object is a normalized transcript of a supported version."""
     if not isinstance(doc, dict) or doc.get("schema") != SCHEMA:
         raise TranscriptError(f"{where}: não é uma transcrição normalizada (esquema '{SCHEMA}')")
-    if doc.get("schema_version") != SCHEMA_VERSION:
+    if doc.get("schema_version") not in SUPPORTED_SCHEMA_VERSIONS:
         raise TranscriptError(
-            f"{where}: versão de esquema {doc.get('schema_version')} não suportada (esperada {SCHEMA_VERSION})"
+            f"{where}: versão de esquema {doc.get('schema_version')} não suportada "
+            f"(esta versão lê {', '.join(map(str, SUPPORTED_SCHEMA_VERSIONS))}; atual {SCHEMA_VERSION})"
         )
     for key in ("source", "stats", "speakers", "blocks", "segments"):
         if key not in doc:
@@ -83,7 +96,7 @@ def save_document(doc: dict[str, Any], path: str) -> str:
 
 
 def load_document(path: str) -> dict[str, Any]:
-    """Load a normalized JSON transcript."""
+    """Load a normalized JSON transcript (v1 is upgraded in memory, not on disk)."""
     if not os.path.isfile(path):
         raise TranscriptError(f"arquivo não encontrado: {path}")
     try:
@@ -91,7 +104,7 @@ def load_document(path: str) -> dict[str, Any]:
             doc = json.load(f)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise TranscriptError(f"{path}: JSON inválido ({exc})") from exc
-    return validate_document(doc, path)
+    return meeting_meta.upgrade_document(validate_document(doc, path))
 
 
 def load_any(path: str, max_gap: Optional[float] = None) -> dict[str, Any]:
@@ -114,6 +127,8 @@ def info(doc: dict[str, Any]) -> dict[str, Any]:
     return {
         "title": doc.get("meeting", {}).get("title"),
         "meeting": doc.get("meeting", {}),
+        "date": doc.get("meeting", {}).get("date"),
+        "catalog": doc.get("meeting", {}).get("catalog"),
         "source": doc["source"],
         "language": doc.get("language"),
         "start": stats["start"],
