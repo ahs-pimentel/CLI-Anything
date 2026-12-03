@@ -20,6 +20,9 @@ produce the same format.
 
 ## Install
 
+The package installs two commands for the same program: `cli-anything-teams`
+and the alias `sea-teams` (same options, same data folder `~/.cli-anything-teams`).
+
 ```bash
 cd teams/agent-harness
 python3 -m venv .venv && . .venv/bin/activate

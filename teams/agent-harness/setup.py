@@ -56,6 +56,8 @@ setup(
     entry_points={
         "console_scripts": [
             "cli-anything-teams=cli_anything.teams.teams_cli:main",
+            # alias requested for SEA use; same program, same data folder
+            "sea-teams=cli_anything.teams.teams_cli:main",
         ],
     },
     package_data={

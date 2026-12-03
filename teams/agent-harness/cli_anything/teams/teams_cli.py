@@ -14,6 +14,7 @@ Usage:
     cli-anything-teams transcript speakers
     cli-anything-teams transcript export --format md -o ata-insumo.md
     cli-anything-teams --json transcript info reuniao.vtt
+    sea-teams transcript list            # same program under its alias
     cli-anything-teams            # interactive REPL
 """
 
@@ -35,6 +36,7 @@ from cli_anything.teams.core import library, meeting_meta, textsearch
 from cli_anything.teams.core import session as session_mod
 from cli_anything.teams.core import transcript as tr_mod
 from cli_anything.teams.core.model import TranscriptError
+from cli_anything.teams.core.progname import prog_name
 from cli_anything.teams.core.normalizer import DEFAULT_MAX_GAP, UNKNOWN_SPEAKER_LABEL
 from cli_anything.teams.core.timecode import format_duration, format_hms
 
@@ -115,7 +117,7 @@ def _resolve_source(source: Optional[str]) -> str:
 @click.option("--json", "use_json", is_flag=True, help="Saída em JSON (para agentes).")
 @click.option("--transcript", "transcript_path", type=click.Path(dir_okay=False), default=None,
               help="Transcrição a usar (.json normalizado, .vtt ou .docx) no lugar da atual.")
-@click.version_option(__version__, prog_name="cli-anything-teams")
+@click.version_option(__version__)  # shows the invoked name: cli-anything-teams or sea-teams
 @click.pass_context
 def cli(ctx, use_json, transcript_path):
     """Microsoft Teams transcript CLI: importa e normaliza transcrições de reunião.
@@ -741,7 +743,7 @@ def meeting_list(since, until, no_recap_check, timeout, visible):
         rows.append([e["date"], f"{e['start']}–{e['end']}", e["title"], rec, org])
     _print_table(["Data", "Horário", "Título", "Recap.", "Organizador"], rows,
                  max_widths=[10, 11, 70, 6, 12])
-    click.echo(f"\n{data['count']} evento(s). Busque um com: cli-anything-teams meeting fetch "
+    click.echo(f"\n{data['count']} evento(s). Busque um com: {prog_name()} meeting fetch "
                f"--title \"<parte do título>\" --date AAAA-MM-DD")
 
 

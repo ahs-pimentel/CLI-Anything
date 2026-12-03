@@ -17,7 +17,8 @@ pip install -e teams/agent-harness      # from the CLI-Anything repo
 cli-anything-teams --help
 ```
 
-Python 3.10+. No other software required.
+Python 3.10+. No other software required. `sea-teams` is an alias installed
+with the same package: identical commands and data folder.
 
 ## Commands
 

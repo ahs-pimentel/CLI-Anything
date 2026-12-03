@@ -38,6 +38,8 @@ def _resolve_cli(name):
         return [path]
     if force:
         raise RuntimeError(f"{name} not found in PATH. Install with: pip install -e .")
+    if name == "sea-teams":  # alias of cli-anything-teams (same entry point)
+        name = "cli-anything-teams"
     module = name.replace("cli-anything-", "cli_anything.") + "." + name.split("-")[-1] + "_cli"
     print(f"[_resolve_cli] Falling back to: {sys.executable} -m {module}")
     return [sys.executable, "-m", module]
@@ -463,6 +465,50 @@ class TestStage2CLI(_CLIHarness):
         text = open(path, encoding="utf-8").read().lower()
         assert not [f for f in FORBIDDEN if f.lower() in text]
         print(f"\n  Relatório da sonda (sintético): {os.path.getsize(path):,} bytes")
+
+
+# ── Alias: sea-teams is the same program as cli-anything-teams ──
+class TestSeaTeamsAlias(_CLIHarness):
+    ALIAS = _resolve_cli("sea-teams")
+
+    def _both(self, args):
+        a = subprocess.run(self.CLI_BASE + args, capture_output=True, text=True, encoding="utf-8", env=self.env)
+        b = subprocess.run(self.ALIAS + args, capture_output=True, text=True, encoding="utf-8", env=self.env)
+        return a, b
+
+    def test_help_and_version_show_invoked_name(self):
+        if len(self.ALIAS) != 1:
+            pytest.skip("alias not installed (python -m fallback has no program name)")
+        a, b = self._both(["--help"])
+        assert a.stdout.startswith("Usage: cli-anything-teams ")
+        assert b.stdout.startswith("Usage: sea-teams ")
+        assert a.stdout.split("\n", 1)[1] == b.stdout.split("\n", 1)[1]   # same body
+        a, b = self._both(["--version"])
+        assert a.stdout.strip() == "cli-anything-teams, version 0.1.0"
+        assert b.stdout.strip() == "sea-teams, version 0.1.0"
+        a, b = self._both(["meeting", "fetch", "--help"])
+        assert b.stdout.startswith("Usage: sea-teams meeting fetch")
+
+    def test_same_json_result(self):
+        a, b = self._both(["--json", "transcript", "info", VTT])
+        assert a.returncode == b.returncode == 0
+        assert json.loads(a.stdout) == json.loads(b.stdout)
+
+    def test_same_state_folder(self):
+        imported = json.loads(subprocess.run(self.ALIAS + ["--json", "transcript", "import", VTT],
+                                             capture_output=True, text=True, env=self.env).stdout)
+        a, b = self._both(["--json", "transcript", "list"])
+        la, lb = json.loads(a.stdout), json.loads(b.stdout)
+        assert la == lb and la["count"] == 1
+        assert la["transcripts"][0]["id"] == imported["id"]
+        assert la["library"].startswith(self.env["CLI_ANYTHING_TEAMS_HOME"])
+        a, b = self._both(["--json", "auth", "status"])
+        assert json.loads(a.stdout) == json.loads(b.stdout)
+
+    def test_errors_identical(self):
+        a, b = self._both(["--json", "transcript", "info", str(self.tmp / "nao-existe.vtt")])
+        assert a.returncode == b.returncode == 1
+        assert json.loads(a.stdout) == json.loads(b.stdout)
 
 
 # ── Optional: real Teams export (content never printed) ──────────

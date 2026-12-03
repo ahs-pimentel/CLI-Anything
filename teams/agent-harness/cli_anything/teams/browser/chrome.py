@@ -124,11 +124,16 @@ def _is_chrome_for(cmd: str, profile: str) -> bool:
     return any(f"--user-data-dir={c}" in cmd for c in candidates)
 
 
+def _is_cli(cmd: str) -> bool:
+    return bool(re.search(r"(^|/)(cli-anything-teams|sea-teams)(\s|$)", cmd))
+
+
 def describe_command(cmd: str) -> str:
     """Short, path-free description of a process command line."""
-    m = re.search(r"cli-anything-teams((?:\s+(?:--json|auth|meeting|login|status|probe|logout|--check))*)", cmd)
+    m = re.search(r"(cli-anything-teams|sea-teams)((?:\s+(?:--json|auth|meeting|login|status|probe|fetch|list|"
+                  r"logout|--check))*)", cmd)
     if m:
-        return ("cli-anything-teams" + m.group(1)).strip()
+        return (m.group(1) + m.group(2)).strip()
     if "Google Chrome" in cmd:
         return "Google Chrome"
     return os.path.basename(cmd.split()[0]) if cmd else "?"
@@ -160,13 +165,13 @@ def profile_holder(path: Optional[str] = None) -> Optional[dict[str, Any]]:
         if cur is None:
             break
         ppid, cmd = cur
-        if "cli-anything-teams" in cmd:
+        if _is_cli(cmd):
             holder, holder_pid = describe_command(cmd), None
             break
         if ppid <= 1:
             break
         nxt = _process_info(ppid)
-        if nxt and "cli-anything-teams" in nxt[1]:
+        if nxt and _is_cli(nxt[1]):
             holder, holder_pid = describe_command(nxt[1]), ppid
             break
         cur = nxt
@@ -181,7 +186,7 @@ def profile_in_use(path: Optional[str] = None) -> bool:
 def busy_message(h: dict[str, Any]) -> str:
     who = h["holder"] + (f" (pid {h['holder_pid']})" if h.get("holder_pid") else
                          f" (Chrome pid {h['pid']})" if h.get("pid") else "")
-    if h["holder"].startswith("cli-anything-teams"):
+    if h["holder"].startswith(("cli-anything-teams", "sea-teams")):
         how = ("termine esse comando (conclua o login na janela dele ou use Ctrl+C no terminal "
                "onde ele roda) e tente de novo")
     else:

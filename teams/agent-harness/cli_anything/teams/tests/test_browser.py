@@ -387,6 +387,15 @@ class TestProfileLock:
         with pytest.raises(chrome.BrowserError, match="em uso por Google Chrome"):
             auth.logout()
 
+    def test_prog_name_follows_invocation(self, monkeypatch):
+        from cli_anything.teams.core.progname import prog_name
+        for argv0, expected in (("/x/bin/sea-teams", "sea-teams"), ("/x/bin/cli-anything-teams",
+                                "cli-anything-teams"), ("/x/teams_cli.py", "cli-anything-teams")):
+            monkeypatch.setattr("sys.argv", [argv0])
+            assert prog_name() == expected
+        assert chrome.describe_command("/x/py /y/bin/sea-teams auth login") == "sea-teams auth login"
+        assert "Ctrl+C" in chrome.busy_message({"holder": "sea-teams meeting fetch", "holder_pid": 3, "pid": 4})
+
     def test_describe_command(self):
         cmd = "/x/tools/bin/python /x/.local/bin/cli-anything-teams auth login --timeout 600"
         assert chrome.describe_command(cmd) == "cli-anything-teams auth login"

@@ -43,6 +43,7 @@ from cli_anything.teams.browser.auth import start_url, wait_for_state
 from cli_anything.teams.core import meeting_meta
 from cli_anything.teams.core.model import ParseResult, Segment, TranscriptError
 from cli_anything.teams.core.normalizer import DEFAULT_MAX_GAP, normalize
+from cli_anything.teams.core.progname import prog_name
 from cli_anything.teams.core.textsearch import fold
 
 VIEWPORT = {"width": 2400, "height": 4000}
@@ -571,7 +572,7 @@ class TeamsCalendar:
             raise UnexpectedScreen(f"não foi possível carregar o Teams ({type(exc).__name__})") from exc
         state, reading, _ = wait_for_state(self.ctx, min(60.0, self._left()))
         if state == "signed_out":
-            raise SessionExpired("sessão do Teams expirada ou ausente; rode 'cli-anything-teams auth login'")
+            raise SessionExpired(f"sessão do Teams expirada ou ausente; rode '{prog_name()} auth login'")
         if state != "signed_in":
             raise UnexpectedScreen("a página não chegou ao Teams com sessão ativa "
                                    "(confira com 'auth status --check --debug')")

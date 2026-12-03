@@ -21,6 +21,11 @@ harness is a parser/normalizer, and the E2E tests run the installed CLI on files
 in Teams' real format. No `utils/<software>_backend.py` exists because there is
 nothing to invoke.
 
+Entry points: `cli-anything-teams` (repository convention) and `sea-teams`, an
+alias to the same `teams_cli:main`. Usage lines and hints show the name that was
+invoked (`core/progname.py`); package, module, state folder, environment
+variables and schema keep the `cli-anything-teams` naming.
+
 ## Architecture
 
 ```

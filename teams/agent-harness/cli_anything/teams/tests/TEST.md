@@ -1938,3 +1938,41 @@ cli_anything/teams/tests/test_library.py::TestUnicodeNames::test_display_width P
 - Só pt-BR verificado (rótulos da agenda e horário falado); o inglês é suposição.
 - Organizador de terceiros não foi visto na sessão real (todos os eventos
   testados eram do dono).
+
+---
+
+## Parte 10 — Apelido `sea-teams`
+
+`setup.py` instala dois comandos para o mesmo `cli_anything.teams.teams_cli:main`:
+`cli-anything-teams` (convenção do repositório) e `sea-teams`. Pacote, módulo,
+pasta de dados, `CLI_ANYTHING_TEAMS_HOME`, esquema e skill não mudam. A linha
+`Usage:`, o `--version` e as dicas ("rode '<programa> auth login'") mostram o
+nome com que o programa foi chamado (`core/progname.py`).
+
+Testes novos: `test_full_e2e.py::TestSeaTeamsAlias` (4, por `_resolve_cli("sea-teams")`:
+ajuda e versão com o nome invocado e o mesmo corpo; mesmo JSON de
+`transcript info`; mesma pasta de estado — importar por um nome e listar pelo
+outro; mesmo erro e código de saída) e
+`test_browser.py::TestProfileLock::test_prog_name_follows_invocation`.
+
+```bash
+CLI_ANYTHING_FORCE_INSTALLED=1 python -m pytest cli_anything/teams/tests -v --tb=short
+```
+
+```
+cli_anything/teams/tests/test_browser.py::TestProfileLock::test_prog_name_follows_invocation PASSED [ 18%]
+cli_anything/teams/tests/test_full_e2e.py::TestSeaTeamsAlias::test_help_and_version_show_invoked_name PASSED [ 70%]
+cli_anything/teams/tests/test_full_e2e.py::TestSeaTeamsAlias::test_same_json_result PASSED [ 71%]
+cli_anything/teams/tests/test_full_e2e.py::TestSeaTeamsAlias::test_same_state_folder PASSED [ 71%]
+cli_anything/teams/tests/test_full_e2e.py::TestSeaTeamsAlias::test_errors_identical PASSED [ 71%]
+================== 326 passed, 1 skipped in 444.34s (0:07:24) ==================
+```
+
+- **326 aprovados, 0 falhos, 1 pulado** (327 coletados); o pulado é o teste
+  opcional com VTT real.
+- Instalação com `uv tool`: "Installed 2 executables: cli-anything-teams, sea-teams";
+  `transcript list --json` idêntico pelos dois nomes; `sea-teams auth status` responde.
+- A lista de conferência `cli-anything-plugin/commands/validate.md` exige a
+  entrada `cli-anything-<software>=cli_anything.<software>.<software>_cli:main`,
+  que continua presente; não há validador automático de `console_scripts` no
+  repositório, e nada nele proíbe uma entrada adicional.
