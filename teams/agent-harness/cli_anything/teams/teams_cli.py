@@ -22,6 +22,7 @@ from __future__ import annotations
 import functools
 import json
 import os
+import re
 import shlex
 import sys
 from typing import Any, Optional
@@ -80,11 +81,14 @@ def handle_error(func):
             return func(*args, **kwargs)
         except (TranscriptError, ValueError, OSError) as e:
             if _json_output:
-                click.echo(json.dumps({"error": str(e), "type": type(e).__name__}, ensure_ascii=False))
+                err = {"error": str(e), "type": type(e).__name__}
+                if getattr(e, "details", None):
+                    err["details"] = e.details
+                click.echo(json.dumps(err, ensure_ascii=False))
             else:
                 click.echo(f"Error: {e}", err=True)
             if not _repl_mode:
-                sys.exit(1)
+                sys.exit(getattr(e, "exit_code", 1))
     return wrapper
 
 
@@ -612,7 +616,7 @@ def auth_logout(delete):
 
 @cli.group()
 def meeting():
-    """Reuniões no Teams web (etapa 2: só 'probe'; 'fetch' ainda não existe)."""
+    """Reuniões no Teams web: list, fetch (leitura da tela) e probe (reconhecimento)."""
 
 
 @meeting.command("probe")
@@ -700,6 +704,107 @@ def meeting_probe(link, out, wait, headless, no_open_transcript, no_continue_in_
     click.echo("Metadados na página: " + ", ".join(k for k, v in md.items() if v) or "nenhum")
 
 
+_EXIT_HELP = ("Códigos de saída: 3 sessão expirada, 4 reunião não encontrada, 5 mais de uma reunião "
+              "compatível, 6 sem recapitulação, 7 sem transcrição, 8 leitura incompleta, 9 tela diferente "
+              "do esperado, 10 perfil em uso, 11 tempo esgotado.")
+
+
+@meeting.command("list")
+@click.option("--since", required=True, metavar="AAAA-MM-DD", help="Início do intervalo.")
+@click.option("--until", default=None, metavar="AAAA-MM-DD", help="Fim do intervalo (padrão: --since).")
+@click.option("--no-recap-check", is_flag=True,
+              help="Não abrir cada evento para ver se há recapitulação (mais rápido).")
+@click.option("--timeout", default=300, show_default=True, type=int, help="Tempo limite em segundos.")
+@click.option("--visible", is_flag=True, help="Mostrar a janela do Chrome (depuração).")
+@handle_error
+def meeting_list(since, until, no_recap_check, timeout, visible):
+    """Lista os eventos da agenda do Teams num intervalo e quais têm recapitulação.
+
+    Depende da tela do Teams web e pode quebrar se a Microsoft mudá-la.
+    """
+    from cli_anything.teams.browser import fetch as fetch_mod
+    lo = _parse_date_opt(since)
+    hi = _parse_date_opt(until) or lo
+    data = fetch_mod.list_meetings(lo, hi, check_recap=not no_recap_check, timeout=timeout,
+                                   headless=not visible,
+                                   notify=lambda m: click.echo(m, err=True))
+    if _json_output:
+        output(data)
+        return
+    if not data["events"]:
+        click.echo(f"Nenhum evento com horário entre {data['since']} e {data['until']}.")
+        return
+    rows = []
+    for e in data["events"]:
+        rec = "—" if e["recap"] is None else ("sim" if e["recap"] else "não")
+        org = {True: "você", False: "outra pessoa", None: "?"}[e["organizer_is_owner"]]
+        rows.append([e["date"], f"{e['start']}–{e['end']}", e["title"], rec, org])
+    _print_table(["Data", "Horário", "Título", "Recap.", "Organizador"], rows,
+                 max_widths=[10, 11, 70, 6, 12])
+    click.echo(f"\n{data['count']} evento(s). Busque um com: cli-anything-teams meeting fetch "
+               f"--title \"<parte do título>\" --date AAAA-MM-DD")
+
+
+@meeting.command("fetch")
+@click.option("--title", required=True, help="Parte do título do evento (sem diferenciar caixa e acentos).")
+@click.option("--date", "date_text", default=None, metavar="AAAA-MM-DD", help="Dia da reunião.")
+@click.option("--since", default=None, metavar="AAAA-MM-DD", help="Sem saber o dia: início do intervalo.")
+@click.option("--until", default=None, metavar="AAAA-MM-DD", help="Sem saber o dia: fim do intervalo.")
+@click.option("--time", "at", default=None, metavar="HH:MM", help="Horário de início, para desempatar.")
+@click.option("--timeout", default=600, show_default=True, type=int, help="Tempo limite total em segundos.")
+@click.option("--visible", is_flag=True, help="Mostrar a janela do Chrome (depuração).")
+@click.option("--allow-partial", is_flag=True,
+              help="Se a leitura não for comprovada completa, gravar mesmo assim, marcada como PARCIAL.")
+@_max_gap_option
+@click.option("--force", is_flag=True, help="Regravar mesmo se a mesma transcrição já estiver na biblioteca.")
+@click.option("--no-current", is_flag=True, help="Não marcar como transcrição atual.")
+@handle_error
+def meeting_fetch(title, date_text, since, until, at, timeout, visible, allow_partial, max_gap, force,
+                  no_current):
+    """Lê a transcrição de uma reunião pelo Teams web e grava na biblioteca.
+
+    Acha o evento na agenda (título + dia, ou intervalo), abre a recapitulação e
+    lê o painel de transcrição rolando até o fim, só lendo. Depende da tela do
+    Teams web e pode quebrar; o download manual da etapa 1 continua valendo.
+    """
+    from cli_anything.teams.browser import fetch as fetch_mod
+    res = fetch_mod.fetch_meeting(
+        title, day=_parse_date_opt(date_text), since=_parse_date_opt(since), until=_parse_date_opt(until),
+        at=at, timeout=timeout, headless=not visible, allow_partial=allow_partial,
+        max_gap=DEFAULT_MAX_GAP if max_gap is None else max_gap,
+        notify=lambda m: click.echo(m, err=True))
+    ev = res["event"]
+    hint = re.sub(r"[/\\]+", "_", ev.title) + ".teams-web"
+    stored = library.store_document(res["doc"], hint, force=force)
+    if not no_current:
+        session_mod.set_current(stored["path"])
+    comp = res["completeness"]
+    summary = {"output": stored["path"], "id": library.entry_id(stored["path"]), "status": stored["status"],
+               "status_label": library.STATUS_LABELS[stored["status"]], "reason": stored["reason"],
+               "event": ev.as_dict(), "completeness": comp,
+               "partial": bool(res["doc"]["meeting"].get("partial")),
+               "organizer_is_owner": res["organizer_is_owner"], **tr_mod.info(stored["doc"])}
+    if _json_output:
+        output(summary)
+        return
+    verb = {"imported": "Transcrição lida e gravada", "updated": "Transcrição atualizada",
+            "kept": "Transcrição mantida (a mesma já estava na biblioteca)"}[stored["status"]]
+    click.echo(f"{verb}: {stored['path']}")
+    click.echo(f"Reunião: {ev.start:%Y-%m-%d %H:%M}–{ev.end:%H:%M}  {ev.title}")
+    click.echo(f"Falas lidas: {comp['entries_read']} de {comp['declared_total'] or '?'} "
+               f"({'completa' if comp['complete'] else 'PARCIAL'}; {comp['read_seconds']} s, "
+               f"{comp['scroll_steps']} rolagens)")
+    click.echo(f"Blocos: {summary['block_count']}  Falantes: {summary['speaker_count']}  "
+               f"Duração: {format_duration(summary['duration_seconds'])}")
+    if res["organizer_is_owner"] is False:
+        click.echo("Aviso: você não é o organizador. O organizador não liberou o download; "
+                   "a leitura da tela deve ter o aval dele.")
+    elif res["organizer_is_owner"] is None:
+        click.echo("Aviso: não foi possível determinar quem organiza esta reunião.")
+    if summary["partial"]:
+        click.echo("ATENÇÃO: transcrição gravada como PARCIAL (--allow-partial).")
+
+
 # ── REPL ─────────────────────────────────────────────────────────
 @cli.command()
 def repl():
@@ -721,6 +826,8 @@ def repl():
         "transcript current": "Transcrição atual",
         "auth login | status [--check] | logout": "Sessão do Teams web (etapa 2)",
         "meeting probe <link>": "Relatório estrutural da página (só leitura)",
+        "meeting list --since D [--until D]": "Eventos da agenda e quais têm recapitulação",
+        "meeting fetch --title T --date D [--time HH:MM]": "Ler a transcrição pelo Teams web",
         "help": "Esta ajuda",
         "quit": "Sair",
     }

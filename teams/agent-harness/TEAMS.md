@@ -11,7 +11,7 @@ one normalizer:
 | Stage | Source (`source.kind`) | Status |
 |---|---|---|
 | 1 | `file`: `.vtt` / `.docx` downloaded from Teams | **implemented** |
-| 2 | `browser-session`: read the transcript from the logged-in web session | **reconnaissance**: `auth` + `meeting probe`; no `meeting fetch` yet |
+| 2 | `browser-session`: read the transcript from the logged-in web session | **implemented** (screen reading): `auth`, `meeting list`, `meeting fetch`, `meeting probe` |
 | 3 | `local-audio`: local recording + speech-to-text | planned |
 
 HARNESS.md's "use the real software" rule targets apps that render or export.
@@ -312,6 +312,56 @@ automation before writing `meeting fetch`. Only the owner can sign in (MFA).
   700). `teams/agent-harness/.gitignore` keeps state folders out of git even if
   the state folder is placed inside the repo.
 
+## Stage 2 — `meeting list` / `meeting fetch` (`browser/fetch.py`)
+
+Flow, all through `guarded_click` and with pauses between actions:
+
+1. Teams web with a stable signed-in reading (else exit 3); wait
+   `WARMUP_SECONDS` (12 s) before opening the calendar. Opening it right after
+   Teams loads left 2 of 11 events of a month out of the grid for good.
+2. Calendar app → Outlook month view in an iframe. The page runs with a
+   2400×4000 viewport so each month cell shows all its events (the default
+   1280×720 hid some). Month label "<Mês> <ano>, selecionar para alterar o mês"
+   tells where the grid is; "Ir para o mês anterior/seguinte" navigates.
+   Direct URLs to week/day views are rewritten to month by the host, and
+   switching the view mode would change a saved preference, so it is not done.
+3. Event labels: `<title>, HH:MM para HH:MM, <Weekday>, DD de <Mês> de AAAA, …`
+   (also `a`/`até`/`to`, and an English AM/PM form). A few seconds after the
+   grid renders, Outlook prepends icon alt texts ("Ícone de reunião, ",
+   "Ícone de promoção, "); they are stripped. All-day events are ignored.
+4. Match: folded substring of the title in the date window; `--time` keeps the
+   closest start within 30 min. Several matches → exit 5 with the candidates.
+   Seen in the real calendar: two different meetings at the same hour whose
+   titles share the subject.
+5. Event card (`[role=dialog]`): it fills in over ~1–5 s; the CLI polls up to
+   `CARD_WAIT` (12 s) for "Exibir recapitulação" and the organizer line
+   ("Você é o organizador." → owner; another name → third party; none →
+   unknown). No recap → exit 6.
+6. "Exibir recapitulação" → Stream player; the Transcript tab is clicked; the
+   panel is in the `xplatplugins.aspx` frame. No tab / no entries → exit 7.
+7. Reading: scroll `#scrollToTargetTargetedFocusZone` by 70 % of its height
+   per step (`SCROLL_PAUSE` 0.8 s ± jitter), collecting
+   `[data-transcript-entry-id]` sub-entries with `aria-posinset`/`aria-setsize`,
+   the turn header's speaker (`[class*=itemDisplayName]`) and time
+   (`[id^=Header-timestamp]`, `m:ss`/`h:mm:ss`). Windows overlap; entries are
+   merged by id. 8 steps without new entries → stalled.
+8. Completeness (`check_completeness`): reached bottom, not stalled, positions
+   `1..setsize` all present once, last position = setsize, times
+   non-decreasing. Event rows ("started transcription") are dropped and counted.
+9. Document: `ParseResult(format="teams-web", layout="stream-transcript-panel")`
+   → stage 1 normalizer. `source = {kind: browser-session, path:
+   teams-web://calendar/<start>/<hash>, sha256: <content hash>, completeness}`;
+   `meeting.date` source `calendar` (not estimated), `start_time`/`end_time`,
+   `catalog`, `organizer_is_owner`, `partial`. Panel ids keep the `.vtt`
+   utterance key form `<guid>/<n>`. End times are estimated from the next
+   start (warning); resolution is whole seconds.
+10. Library: `library.store_document` de-duplicates by content hash, then by the
+    meeting pseudo-path (`kept` / `updated` / `imported`).
+
+Known fragility: every selector above comes from the current Teams/Outlook/
+Stream screens (December 2026). `meeting probe` and `auth status --check
+--debug` exist to re-map them when something changes.
+
 ## Known limits
 
 - `.docx` layouts unverified with a real file (see above). The modern-layout
@@ -320,10 +370,10 @@ automation before writing `meeting fetch`. Only the owner can sign in (MFA).
   validation with a non-Teams `.docx` in a downloads folder). Batch import shows
   the warning count per file; check `transcript info` for such entries.
 - Meeting dates for `.vtt` are estimates unless given with `--date`.
-- Stage 2 was verified with one signed-in tenant and one recorded meeting
-  (calendar path, recap player, transcript panel); other tenants or meetings
-  without recording/transcript may differ. Reading the whole transcript needs
-  scrolling the virtualized list (not done by the probe).
+- Stage 2 was verified with one signed-in tenant; other tenants, languages
+  other than pt-BR, or meetings recorded by someone else may render
+  differently. It reads what the screen shows: what the panel omits (exact end
+  times, milliseconds) is estimated.
 - Language detection is a stopword vote among pt/en/es; `null` when unsure.
 - No speaker diarization repair, no text correction, no filtering of
   misrecognized words (left to the minutes agent by design).

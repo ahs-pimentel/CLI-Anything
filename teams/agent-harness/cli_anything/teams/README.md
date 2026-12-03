@@ -125,12 +125,17 @@ Speaker names are kept verbatim in the JSON (`name`); `display_name` drops a
 trailing registration/extension suffix such as ` - 1234`. Exports use the
 display name unless `--full-names` is given.
 
-## Stage 2 — Teams web session (reconnaissance only)
+## Stage 2 — Teams web session (`meeting list` / `meeting fetch`)
 
-Stage 2 will fetch transcripts from Teams web with the owner's own session (no
-Microsoft Graph). It is **in reconnaissance**: there is a login and a read-only
-probe that describes the recap/recording page. **`meeting fetch` does not
-exist yet.**
+Stage 2 reads transcripts from Teams web with the owner's own session (no
+Microsoft Graph): it finds the meeting in the Teams calendar, opens "View
+recap", opens the Transcript tab and reads the virtualized transcript list by
+scrolling it to the end. There is no download button in that player and its
+transcript file is encrypted, so the text comes from the screen.
+
+> **This part depends on the Teams web screen and can break whenever Microsoft
+> changes it.** Downloading the `.vtt`/`.docx` by hand and running
+> `transcript import` (stage 1) keeps working and remains the reference.
 
 ```bash
 pip install -e ".[browser]"             # optional extra: Playwright; uses the installed Google Chrome
@@ -140,7 +145,33 @@ cli-anything-teams auth status --check --debug   # verify now; write masked dete
 cli-anything-teams meeting probe "<link of the meeting, recap or recording>"
 cli-anything-teams meeting probe --calendar "<meeting title>"   # find it in the calendar instead of a link
 cli-anything-teams auth logout          # moves the dedicated profile to the Trash (--delete: file by file)
+
+# Find and read a meeting
+cli-anything-teams meeting list --since 2026-11-01 --until 2026-11-30   # what has a recap
+cli-anything-teams meeting fetch --title "kickoff" --date 2026-11-10 [--time 10:00]
+cli-anything-teams meeting fetch --title "kickoff" --since 2026-11-01 --until 2026-11-30
 ```
+
+`meeting fetch` matches part of the title (case and accents ignored) on the
+given day or range; `--time` breaks ties. With more than one matching event it
+lists the candidates and exits 5 without choosing. It proves the read is
+complete before saving: every position `1..total` declared by the panel read
+exactly once, the list's bottom reached, the last entry read being the last one,
+and start times in order. Otherwise it saves nothing (exit 8) unless
+`--allow-partial`, which saves the transcript flagged `meeting.partial` with a
+warning. The result goes through the stage 1 normalizer (`source.kind:
+browser-session`, `format: teams-web`), with the calendar's start date and time
+as the meeting date (not estimated), client/project/subject from a
+`[Client] - Project - Subject` title, end times estimated from the next start
+(warned), and no duplicates on re-fetch. When the card shows that someone else
+organizes the meeting, the output warns that the organizer did not enable the
+download and that reading the screen should have their consent.
+
+Exit codes: 1 invalid input, 2 browser unavailable or other browser error, 3 session
+expired, 4 not found, 5 ambiguous, 6 no recap, 7 no
+transcript, 8 incomplete read, 9 unexpected screen, 10 profile in use, 11
+timeout. `--timeout`, `--visible` (debug window) and `--json` are available.
+One meeting at a time, with pauses between clicks and scroll steps.
 
 | Command | What it does |
 |---|---|
@@ -149,6 +180,8 @@ cli-anything-teams auth logout          # moves the dedicated profile to the Tra
 | `auth logout [--delete]` | Removes the dedicated profile (Trash by default) and `auth.json` |
 | `meeting probe <link> [-o file] [--wait S] [--headless] [--no-open-transcript] [--no-continue-in-browser]` | Structural, read-only report at `$CLI_ANYTHING_TEAMS_HOME/probe/<date-time>.json` |
 | `meeting probe --calendar "<title>" [--months-back N]` | Same report, reaching the meeting through the Teams calendar: event → "View recap" → Transcript tab. The title stays in memory only |
+| `meeting list --since D [--until D] [--no-recap-check] [--timeout S] [--visible]` | Calendar events with start/end, recap availability and whether you organize them |
+| `meeting fetch --title T (--date D [--time HH:MM] \| --since D --until D) [--allow-partial] [--timeout S] [--visible] [--force] [--no-current]` | Read the whole transcript from the panel into the library |
 
 Session detection combines the page kind (`teams.cloud.microsoft`,
 `teams.microsoft.com`, launcher, login), the login form, the *names* of Teams

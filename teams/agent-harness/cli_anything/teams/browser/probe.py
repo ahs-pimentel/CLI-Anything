@@ -382,11 +382,17 @@ FORBIDDEN_CONTROL = re.compile(
 # Deny camera/microphone from the page side too (the pre-join screen asks for them).
 NO_MEDIA_INIT_SCRIPT = r"""
 (() => {
+  // Outlook web (the Teams calendar frame) stops rendering events when this runs
+  // there; meetings are never joined from that frame, so it is skipped.
+  if (/(^|\.)outlook\.(office|office365|live)\.com$/i.test(location.hostname)) return;
   const deny = () => Promise.reject(new DOMException('blocked by cli-anything-teams probe', 'NotAllowedError'));
+  // Configurable and writable on purpose: a non-configurable property broke the
+  // Outlook calendar frame (no events rendered). Chrome also runs with
+  // --deny-permission-prompts, so a page that replaces this still gets no device.
   try {
     if (navigator.mediaDevices) {
-      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {value: deny, configurable: false});
-      Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {value: deny, configurable: false});
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {value: deny, configurable: true, writable: true});
+      Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {value: deny, configurable: true, writable: true});
     }
   } catch (e) {}
 })();
@@ -643,7 +649,7 @@ def run_calendar_probe(title: str, *, months_back: int = 3, output: Optional[str
                            "event_matches": 0, "event_label": None, "event_card_controls": [],
                            "recap_button": False, "recap_opened": False, "blocked": []}
     with chrome.open_context(headless=headless, extra_args=["--deny-permission-prompts"]) as ctx:
-        ctx.add_init_script(NO_MEDIA_INIT_SCRIPT)
+        # no init script: it stops the Outlook calendar frame from rendering events
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto(start_url(), wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(int(wait * 1000))

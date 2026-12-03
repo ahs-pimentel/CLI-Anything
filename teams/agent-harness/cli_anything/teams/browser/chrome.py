@@ -52,8 +52,24 @@ CHROME_APP_MAC = "/Applications/Google Chrome.app"
 class BrowserError(TranscriptError):
     """Browser missing, profile busy, or the page could not be driven."""
 
+    exit_code = 2
+
+
+class ProfileBusy(BrowserError):
+    """The dedicated profile is held by another live Chrome."""
+
+    exit_code = 10
+
 
 def profile_dir() -> str:
+    """``$CLI_ANYTHING_TEAMS_CHROME_PROFILE`` or ``$CLI_ANYTHING_TEAMS_HOME/chrome-profile``.
+
+    The override lets a separate state folder (e.g. a test library) reuse the
+    signed-in profile without touching the real library.
+    """
+    override = os.environ.get("CLI_ANYTHING_TEAMS_CHROME_PROFILE", "").strip()
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
     return os.path.join(session.state_dir(), "chrome-profile")
 
 
@@ -184,7 +200,7 @@ def open_context(headless: bool = False, profile: str | None = None,
     secure_fs.ensure_private_dir(profile)
     holder = profile_holder(profile)
     if holder is not None:
-        raise BrowserError(busy_message(holder))
+        raise ProfileBusy(busy_message(holder))
     with sync_playwright() as pw:
         try:
             ctx = pw.chromium.launch_persistent_context(

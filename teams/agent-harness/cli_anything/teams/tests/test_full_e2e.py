@@ -410,8 +410,17 @@ class TestStage2CLI(_CLIHarness):
         assert "auth" in out and "meeting" in out
         assert all(c in self._run(["auth", "--help"]).stdout for c in ("login", "status", "logout"))
         mt = self._run(["meeting", "--help"]).stdout
-        assert "probe" in mt and "fetch" in mt  # fetch only mentioned as not existing yet
-        assert "fetch" not in [ln.split()[0] for ln in mt.split("Commands:")[-1].splitlines() if ln.strip()]
+        cmds = [ln.split()[0] for ln in mt.split("Commands:")[-1].splitlines() if ln.strip()]
+        assert {"probe", "list", "fetch"} <= set(cmds)
+        fh = self._run(["meeting", "fetch", "--help"]).stdout
+        for opt in ("--title", "--date", "--time", "--since", "--until", "--allow-partial", "--timeout", "--visible"):
+            assert opt in fh
+
+    def test_fetch_argument_errors(self):
+        r = self._run(["--json", "meeting", "fetch", "--title", "kickoff"], check=False)
+        assert r.returncode == 1 and "--date" in json.loads(r.stdout)["error"]
+        r = self._run(["--json", "meeting", "fetch", "--title", "kickoff", "--date", "27/11/2026"], check=False)
+        assert r.returncode == 1 and "AAAA-MM-DD" in json.loads(r.stdout)["error"]
 
     def test_status_and_logout_without_profile(self):
         st = self._json(["auth", "status"])
@@ -424,9 +433,12 @@ class TestStage2CLI(_CLIHarness):
         env = dict(self.env, CLI_ANYTHING_TEAMS_DISABLE_BROWSER="1")
         r = subprocess.run(self.CLI_BASE + ["meeting", "probe", "https://teams.microsoft.com/l/x"],
                            capture_output=True, text=True, env=env)
-        assert r.returncode == 1 and 'pip install "cli-anything-teams[browser]"' in r.stderr
+        assert r.returncode == 2 and 'pip install "cli-anything-teams[browser]"' in r.stderr
         r = subprocess.run(self.CLI_BASE + ["--json", "auth", "login"], capture_output=True, text=True, env=env)
-        assert r.returncode == 1 and "[browser]" in json.loads(r.stdout)["error"]
+        assert r.returncode == 2 and "[browser]" in json.loads(r.stdout)["error"]
+        r = subprocess.run(self.CLI_BASE + ["meeting", "fetch", "--title", "x" * 5, "--date", "2026-11-10"],
+                           capture_output=True, text=True, env=env)
+        assert r.returncode == 2 and "[browser]" in r.stderr
 
     def test_state_permissions(self):
         self._run(["transcript", "import", VTT])

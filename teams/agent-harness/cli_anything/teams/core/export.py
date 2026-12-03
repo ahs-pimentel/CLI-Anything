@@ -12,6 +12,7 @@ LANG_NAMES = {"pt": "português", "en": "inglês", "es": "espanhol"}
 FORMAT_LABELS = {
     "vtt": "arquivo VTT exportado do Microsoft Teams",
     "docx": "arquivo DOCX exportado do Microsoft Teams",
+    "teams-web": "painel de transcrição do Teams web (lido da tela)",
 }
 
 

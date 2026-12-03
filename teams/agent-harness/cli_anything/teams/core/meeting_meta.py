@@ -36,9 +36,10 @@ from typing import Any, Optional
 from cli_anything.teams.core.model import TranscriptError
 from cli_anything.teams.core.textsearch import fold, fold_key, nfc
 
-DATE_SOURCES = ("manual", "transcript", "source_mtime")
+DATE_SOURCES = ("manual", "calendar", "transcript", "source_mtime")
 DATE_SOURCE_LABELS = {
     "manual": "informada na importação",
+    "calendar": "da agenda do Teams (início do evento)",
     "transcript": "lida do cabeçalho da transcrição",
     "source_mtime": "estimada pela data de modificação do arquivo de origem",
     None: "desconhecida",

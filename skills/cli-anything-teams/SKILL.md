@@ -56,10 +56,22 @@ duration, participants with utterance count and talk time, notes) followed by
 one line per speech block: `[HH:MM:SS] Name: text`. `--no-timestamps` drops the
 times. Times are relative to the meeting start.
 
-## Stage 2 (reconnaissance): Teams web session
+## Stage 2: Teams web session (screen reading)
 
-Not for fetching transcripts yet: **`meeting fetch` does not exist**. Needs
-`pip install "cli-anything-teams[browser]"` (Playwright + installed Chrome).
+Needs `pip install "cli-anything-teams[browser]"` (Playwright + installed
+Chrome) and a session from `auth login`. Depends on the Teams web screen and
+may break; the stage 1 manual download + `transcript import` stays the reference.
+
+```bash
+cli-anything-teams --json meeting list --since 2026-11-01 --until 2026-11-30
+cli-anything-teams --json meeting fetch --title "kickoff" --date 2026-11-10 --time 10:00
+```
+
+`fetch` exits 5 with `details.candidates` when several events match (ask the
+user which one; never pick), 8 when completeness cannot be proven (nothing
+saved; `--allow-partial` saves flagged `meeting.partial`). Check
+`organizer_is_owner`: `false` means the organizer did not enable the download;
+tell the user that reading the screen should have the organizer's consent.
 
 | Command | Purpose |
 |---|---|
@@ -68,6 +80,8 @@ Not for fetching transcripts yet: **`meeting fetch` does not exist**. Needs
 | `auth logout [--delete]` | Remove the dedicated Chrome profile (Trash by default) |
 | `meeting probe <link> [-o file] [--wait S] [--headless]` | Read-only structural report of a recap/recording page in `$CLI_ANYTHING_TEAMS_HOME/probe/` |
 | `meeting probe --calendar "<title>" [--months-back N]` | Same, finding the meeting in the Teams calendar by title (title kept in memory only) |
+| `meeting list --since D [--until D]` | Calendar events, recap availability, organizer is you or not |
+| `meeting fetch --title T (--date D [--time HH:MM] \| --since D --until D) [--allow-partial]` | Read the full transcript from the recap panel into the library (same format as stage 1; real meeting date) |
 
 The probe never joins meetings (guarded controls, camera/microphone denied);
 `/meet/<id>?p=…` join links stop at the launcher. Treat join links as

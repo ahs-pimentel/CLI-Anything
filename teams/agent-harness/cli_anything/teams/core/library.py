@@ -438,3 +438,25 @@ def import_into_library(file: str, *, max_gap: Optional[float] = None,
     target = _free_path(session.default_output_path(file))
     path = tr_mod.save_document(doc, target)
     return {"doc": doc, "path": path, "status": "imported", "reason": ""}
+
+
+def store_document(doc: dict[str, Any], name_hint: str, force: bool = False) -> dict[str, Any]:
+    """Store an already-normalized document (e.g. read from Teams web) without duplicating it.
+
+    Identity: ``source.sha256`` (content) then ``source.path`` (a stable pseudo-path
+    for the meeting). Same content → ``kept``; same meeting with other content →
+    ``updated`` in place; otherwise ``imported`` under ``name_hint``.
+    """
+    existing_path, existing, how = _find_existing(doc["source"]["sha256"], doc["source"]["path"])
+    if existing is not None:
+        if how == "same_content" and not force and \
+                existing.get("migrated_from_schema_version", existing.get("schema_version")) == SCHEMA_VERSION:
+            return {"doc": existing, "path": existing_path, "status": "kept",
+                    "reason": "mesma transcrição já está na biblioteca"}
+        doc["first_imported_at"] = existing.get("first_imported_at", existing.get("imported_at"))
+        path = tr_mod.save_document(doc, existing_path)
+        reason = "--force" if how == "same_content" else "a transcrição desta reunião mudou desde a última leitura"
+        return {"doc": doc, "path": path, "status": "updated", "reason": reason}
+    target = _free_path(session.default_output_path(name_hint))
+    path = tr_mod.save_document(doc, target)
+    return {"doc": doc, "path": path, "status": "imported", "reason": ""}
